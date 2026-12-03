@@ -162,6 +162,8 @@ func TestListAndCallAllTools(t *testing.T) {
 		"check_claim_evidence",
 		"resolve_context",
 		"verify_passport_integrity",
+		"update_passport_layer",
+		"render_unified_passport",
 	}
 	if len(listPayload.Tools) != len(expectedTools) {
 		t.Fatalf("got %d tools, want %d", len(listPayload.Tools), len(expectedTools))
@@ -425,5 +427,37 @@ func TestRemoteBridgeSSEAndSessionID(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"sse":true`) {
 		t.Fatalf("expected parsed SSE JSON payload, got: %s", out.String())
+	}
+}
+
+func TestMCPUpdateLayerAndRenderUnified(t *testing.T) {
+	srv := setupTemplateSQLiteServer(t)
+
+	upd := decodeToolResult(t, sendRPC(t, srv, 1, "tools/call", map[string]any{
+		"name": "update_passport_layer",
+		"arguments": map[string]any{
+			"layer":   "identity",
+			"content": "# 01 — Identidad\n\nActualizada desde MCP SQLite-First.\n",
+			"reason":  "test mutation",
+		},
+	}))
+	if upd.IsError || !strings.Contains(upd.Content[0].Text, "manifestSelfHash") {
+		t.Fatalf("expected update_passport_layer success, got: %+v", upd)
+	}
+
+	ver := decodeToolResult(t, sendRPC(t, srv, 2, "tools/call", map[string]any{
+		"name":      "verify_passport_integrity",
+		"arguments": map[string]any{},
+	}))
+	if ver.IsError || !strings.Contains(ver.Content[0].Text, `"valid": true`) {
+		t.Fatalf("expected valid integrity after MCP update, got: %+v", ver)
+	}
+
+	ren := decodeToolResult(t, sendRPC(t, srv, 3, "tools/call", map[string]any{
+		"name":      "render_unified_passport",
+		"arguments": map[string]any{"profile": "full"},
+	}))
+	if ren.IsError || !strings.Contains(ren.Content[0].Text, "Actualizada desde MCP SQLite-First.") {
+		t.Fatalf("expected unified rendered document to include update, got: %+v", ren)
 	}
 }

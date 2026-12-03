@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-03
+
+### Added
+- **SQLite-First Transactional Engine (`internal/store`):** Added `passport_revisions` table, atomic `UpdateLayer` (LF normalization, SHA-256 re-hash, FTS5 re-index, and deterministic `manifestSelfHash` re-seal in a single transaction), `ListRevisions`, `RollbackRevision`, and `RenderUnifiedMarkdown`.
+- **MCP Mutation & Unified Render Tools (`internal/mcp`):** Added `update_passport_layer` and `render_unified_passport` tools.
+- **CLI Commands (`cmd/openpassport`):** Added `import`, `set`, `history`, `rollback`, and `render` subcommands for managing `passport.db` directly without editing loose Markdown files.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

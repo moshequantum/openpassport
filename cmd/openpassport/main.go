@@ -50,6 +50,9 @@ func main() {
 	case "mcp":
 		handleMCP(os.Args[2:])
 
+	case "import", "set", "history", "rollback", "render":
+		handleSQLiteCmd(cmd, os.Args[2:])
+
 	case "help", "--help", "-h":
 		printUsage()
 		os.Exit(0)
@@ -75,6 +78,11 @@ Comandos disponibles:
   diff [dir]       Muestra diferencias entre el directorio y manifest.json
   export [dir]     Empaqueta un perfil de seguridad (.tar.gz) determinista
   mcp [opciones]   Inicia el servidor MCP sobre stdio (SQLite, directorio o bridge --remote)
+  import [dir]     Importa un directorio a passport.db (SQLite-First)
+  set [db]         Actualiza una capa en SQLite y re-sella manifestSelfHash
+  history [db]     Muestra el historial de revisiones en SQLite
+  rollback [db]    Revierte una capa a una revisión anterior en SQLite
+  render [db]      Compila el pasaporte en un único documento maestro
   update           Verifica nuevas versiones y manifiestos criptográficos SHA256SUMS
   version          Muestra la versión de openpassport CLI
 
@@ -414,5 +422,180 @@ func handleMCP(args []string) {
 	if err = srv.ServeStdio(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error en servidor MCP: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func handleSQLiteCmd(cmd string, args []string) {
+	switch cmd {
+	case "import":
+		fs := flag.NewFlagSet("import", flag.ContinueOnError)
+		dbPath := fs.String("db", "passport.db", "Ruta de la base de datos SQLite de salida")
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		dir := "."
+		if fs.NArg() > 0 {
+			dir = fs.Arg(0)
+		}
+		st, err := store.OpenSQLite(*dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", *dbPath, err)
+			os.Exit(1)
+		}
+		defer func() { _ = st.Close() }()
+		if err := st.SyncFromDir(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "Error importando %s: %v\n", dir, err)
+			os.Exit(1)
+		}
+		rep, err := st.VerifyIntegrity()
+		if err != nil || !rep.Valid {
+			fmt.Fprintf(os.Stderr, "Importado con advertencias de integridad: %+v %v\n", rep, err)
+			os.Exit(1)
+		}
+		fmt.Println(formatMsg("✅", fmt.Sprintf("Pasaporte importado y verificado en %s (selfHash=%s)", *dbPath, rep.ComputedSelfHash)))
+
+	case "set":
+		fs := flag.NewFlagSet("set", flag.ContinueOnError)
+		layer := fs.String("layer", "", "Capa a actualizar (identity, doctrine, voice, offer, governance, state, evidence)")
+		filePath := fs.String("file", "", "Archivo con el nuevo contenido")
+		text := fs.String("text", "", "Nuevo contenido directo")
+		reason := fs.String("reason", "", "Motivo del cambio")
+		author := fs.String("author", "cli", "Autor del cambio")
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		dbPath := "passport.db"
+		if fs.NArg() > 0 {
+			dbPath = fs.Arg(0)
+		}
+		layerMap := map[string]string{
+			"identity":      "01-IDENTITY.md",
+			"doctrine":      "02-DOCTRINE.md",
+			"voice":         "03-VOICE.md",
+			"offer":         "04-OFFER.md",
+			"governance":    "05-GOVERNANCE.md",
+			"state":         "06-CURRENT-STATE.md",
+			"current-state": "06-CURRENT-STATE.md",
+			"evidence":      "07-EVIDENCE.md",
+		}
+		relPath, ok := layerMap[*layer]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Capa no válida (--layer): %s\n", *layer)
+			os.Exit(2)
+		}
+		content := *text
+		if *filePath != "" {
+			raw, err := os.ReadFile(*filePath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error leyendo archivo %s: %v\n", *filePath, err)
+				os.Exit(1)
+			}
+			content = string(raw)
+		}
+		if content == "" {
+			fmt.Fprintln(os.Stderr, "Error: especifica --file o --text.")
+			os.Exit(2)
+		}
+		st, err := store.OpenSQLite(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", dbPath, err)
+			os.Exit(1)
+		}
+		defer func() { _ = st.Close() }()
+		res, err := st.UpdateLayer(relPath, content, *author, *reason)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error actualizando capa: %v\n", err)
+			os.Exit(1)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+
+	case "history":
+		fs := flag.NewFlagSet("history", flag.ContinueOnError)
+		limit := fs.Int("limit", 20, "Máximo de revisiones")
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		dbPath := "passport.db"
+		if fs.NArg() > 0 {
+			dbPath = fs.Arg(0)
+		}
+		st, err := store.OpenSQLite(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", dbPath, err)
+			os.Exit(1)
+		}
+		defer func() { _ = st.Close() }()
+		revs, err := st.ListRevisions("", *limit)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error leyendo historial: %v\n", err)
+			os.Exit(1)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(revs)
+
+	case "rollback":
+		fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
+		rev := fs.Int64("rev", 0, "ID de revisión a restaurar")
+		author := fs.String("author", "cli", "Autor del rollback")
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		if *rev <= 0 {
+			fmt.Fprintln(os.Stderr, "Error: --rev es obligatorio (> 0).")
+			os.Exit(2)
+		}
+		dbPath := "passport.db"
+		if fs.NArg() > 0 {
+			dbPath = fs.Arg(0)
+		}
+		st, err := store.OpenSQLite(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", dbPath, err)
+			os.Exit(1)
+		}
+		defer func() { _ = st.Close() }()
+		res, err := st.RollbackRevision(*rev, *author)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error en rollback: %v\n", err)
+			os.Exit(1)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+
+	case "render":
+		fs := flag.NewFlagSet("render", flag.ContinueOnError)
+		profile := fs.String("profile", "full", "Perfil a renderizar (core-public, full)")
+		outPath := fs.String("out", "", "Archivo de salida opcional (.md)")
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		dbPath := "passport.db"
+		if fs.NArg() > 0 {
+			dbPath = fs.Arg(0)
+		}
+		st, err := store.OpenSQLite(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", dbPath, err)
+			os.Exit(1)
+		}
+		defer func() { _ = st.Close() }()
+		doc, err := store.RenderUnifiedMarkdown(st, *profile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error renderizando pasaporte: %v\n", err)
+			os.Exit(1)
+		}
+		if *outPath != "" {
+			if err := os.WriteFile(*outPath, []byte(doc), 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "Error escribiendo %s: %v\n", *outPath, err)
+				os.Exit(1)
+			}
+			fmt.Println(formatMsg("✅", fmt.Sprintf("Documento maestro guardado en %s", *outPath)))
+			return
+		}
+		fmt.Print(doc)
 	}
 }

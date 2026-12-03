@@ -13,9 +13,14 @@ import (
 
 const (
 	ServerName    = "multiversa/mcp-passport"
-	ServerVersion = "1.2.0"
+	ServerVersion = "1.3.0"
 	ProtocolVer   = "2024-11-05"
 )
+
+// MutablePassportStore is implemented by SQLiteStore for atomic transactional mutations.
+type MutablePassportStore interface {
+	UpdateLayer(relPath, newContent, author, reason string) (*store.UpdateResult, error)
+}
 
 // JSON-RPC 2.0 structures
 
@@ -271,6 +276,46 @@ var canonicalTools = []Tool{
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "update_passport_layer",
+		Description: "Actualiza una capa del pasaporte directamente en SQLite, guarda revisión previa, re-indexa FTS5 y re-sella manifestSelfHash atómicamente.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"layer": map[string]any{
+					"type":        "string",
+					"description": "Nombre de capa: identity, doctrine, voice, offer, governance, state, evidence, master-prompt",
+				},
+				"layer_key": map[string]any{
+					"type":        "string",
+					"description": "Alias compatible con Cloud MCP para el nombre de capa.",
+				},
+				"content": map[string]any{
+					"type":        "string",
+					"description": "Contenido Markdown completo de la capa.",
+				},
+				"reason": map[string]any{
+					"type":        "string",
+					"description": "Motivo del cambio para el historial de revisiones.",
+				},
+			},
+			"required": []string{"content"},
+		},
+	},
+	{
+		Name:        "render_unified_passport",
+		Description: "Compila todo el pasaporte desde SQLite en un único documento maestro unificado.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"profile": map[string]any{
+					"type":        "string",
+					"description": "Perfil a compilar (core-public, full). Por defecto full.",
+					"default":     "full",
+				},
+			},
 		},
 	},
 }
@@ -530,6 +575,39 @@ func (s *Server) callTool(name string, args map[string]any) (*CallToolResult, *j
 			return textError(fmt.Sprintf("Error serializando reporte: %v", err)), nil
 		}
 		return textResult(string(encoded)), nil
+
+	case "update_passport_layer":
+		mut, ok := s.store.(MutablePassportStore)
+		if !ok {
+			return textError("Error (Fail-Closed): el store actual es de solo lectura; usa SQLite (--db) para mutaciones transaccionales."), nil
+		}
+		layerKey := strings.ToLower(strings.TrimSpace(firstNonEmpty(stringArg(args, "layer"), stringArg(args, "layer_key"))))
+		fileName, ok := layerFileMap[layerKey]
+		if !ok {
+			return textError(fmt.Sprintf("Capa no válida: %s", layerKey)), nil
+		}
+		content := stringArg(args, "content")
+		if strings.TrimSpace(content) == "" {
+			return textError("Error: el parámetro 'content' no puede estar vacío."), nil
+		}
+		reason := strings.TrimSpace(stringArg(args, "reason"))
+		res, err := mut.UpdateLayer(fileName, content, "mcp", reason)
+		if err != nil {
+			return textError(fmt.Sprintf("Error actualizando capa en SQLite: %v", err)), nil
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		return textResult(string(encoded)), nil
+
+	case "render_unified_passport":
+		profile := strings.TrimSpace(stringArg(args, "profile"))
+		if profile == "" {
+			profile = "full"
+		}
+		doc, err := store.RenderUnifiedMarkdown(s.store, profile)
+		if err != nil {
+			return textError(fmt.Sprintf("Error compilando documento unificado: %v", err)), nil
+		}
+		return textResult(doc), nil
 
 	default:
 		return nil, &jsonRPCError{Code: -32601, Message: fmt.Sprintf("Herramienta no implementada: %s", name)}

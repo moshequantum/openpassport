@@ -174,6 +174,61 @@ func TestSQLiteAndDirStoreSearch(t *testing.T) {
 	}
 }
 
+func TestSQLiteTransactionalUpdateRollbackAndRender(t *testing.T) {
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.SyncFromDir(templateDir(t)); err != nil {
+		t.Fatalf("SyncFromDir failed: %v", err)
+	}
+
+	origIdentity, err := st.ReadFile("01-IDENTITY.md")
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+
+	// Update 01-IDENTITY.md atomically with CRLF input (should normalize to LF and re-seal)
+	res, err := st.UpdateLayer("01-IDENTITY.md", "# Updated Identity\r\nNew deterministic truth.\r\n", "moshe", "v1.3 test")
+	if err != nil {
+		t.Fatalf("UpdateLayer failed: %v", err)
+	}
+	if res.RevisionID <= 0 || res.ManifestSelfHash == "" {
+		t.Fatalf("unexpected UpdateResult: %+v", res)
+	}
+
+	rep, err := st.VerifyIntegrity()
+	if err != nil || !rep.Valid || !rep.SelfHashMatches || rep.HasCRLF {
+		t.Fatalf("expected valid re-sealed integrity after UpdateLayer, got: %+v (err=%v)", rep, err)
+	}
+
+	// FTS5 should find the new content
+	hits, err := st.Search("deterministic", "identity", 5)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("expected FTS5 to reflect updated content, got hits=%v err=%v", hits, err)
+	}
+
+	// Render unified document
+	doc, err := RenderUnifiedMarkdown(st, "full")
+	if err != nil || !strings.Contains(doc, "New deterministic truth.") {
+		t.Fatalf("expected rendered document to include updated identity, err=%v", err)
+	}
+
+	// Rollback to pre-rev-1
+	if _, err := st.RollbackRevision(res.RevisionID, "moshe"); err != nil {
+		t.Fatalf("RollbackRevision failed: %v", err)
+	}
+	restored, err := st.ReadFile("01-IDENTITY.md")
+	if err != nil || restored != origIdentity {
+		t.Fatalf("expected rollback to restore original identity")
+	}
+	revs, err := st.ListRevisions("01-IDENTITY.md", 10)
+	if err != nil || len(revs) != 2 {
+		t.Fatalf("expected 2 revisions in history, got %d (err=%v)", len(revs), err)
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

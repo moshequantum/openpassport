@@ -311,11 +311,11 @@ func TestH8_StrictManifestSelfHash(t *testing.T) {
 	}
 
 	// Verify corporate passport manifest if running inside MultiversaGroup monorepo
-	corpManifestPath := filepath.Join("..", "..", "..", "multiversaOS", "docs", "passport-context", "manifest.json")
-	if corpBytes, err := os.ReadFile(corpManifestPath); err == nil {
-		const wantCorpHash = "b823d3137ae5fd348ae3b4c4b066e69d6e7733fd4fd98b5c410706bc1d46f4c7"
-		if got := ComputeManifestSelfHashFromBytes(corpBytes, wantCorpHash, DefaultPlaceholder); got != wantCorpHash {
-			t.Fatalf("corporate passport self-hash = %s, want %s", got, wantCorpHash)
+	corpDir := filepath.Join("..", "..", "..", "multiversaOS", "docs", "passport-context")
+	if _, err := os.Stat(filepath.Join(corpDir, "manifest.json")); err == nil {
+		ok, errs, vErr := VerifyPassport(corpDir)
+		if vErr != nil || !ok {
+			t.Fatalf("corporate passport VerifyPassport failed: ok=%v errs=%v err=%v", ok, errs, vErr)
 		}
 	}
 
