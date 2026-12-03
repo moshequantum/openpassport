@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/moshequantum/openpassport/internal/passport"
 	_ "modernc.org/sqlite"
@@ -26,12 +28,21 @@ type IntegrityReport struct {
 	Errors           []string `json:"errors"`
 }
 
+// SearchMatch represents a ranked search hit inside a passport file.
+type SearchMatch struct {
+	Path    string  `json:"path"`
+	Layer   string  `json:"layer"`
+	Score   float64 `json:"score"`
+	Excerpt string  `json:"excerpt"`
+}
+
 // PassportStore abstracts reading passport files and verifying integrity
 // whether backed by SQLite, a directory, or a synced SQLite+directory pair.
 type PassportStore interface {
 	ReadFile(relPath string) (string, error)
 	ReadManifest() (*passport.PassportManifest, string, error)
 	VerifyIntegrity() (*IntegrityReport, error)
+	Search(query string, layerFilter string, limit int) ([]SearchMatch, error)
 	Close() error
 }
 
@@ -84,6 +95,13 @@ CREATE TABLE IF NOT EXISTS passport_files (
 	content BLOB NOT NULL,
 	updated_at TEXT NOT NULL
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS passport_fts USING fts5(
+	path,
+	layer,
+	content,
+	tokenize='unicode61'
+);
 `
 	if _, err := db.Exec(ddl); err != nil {
 		return fmt.Errorf("initializing sqlite schema: %w", err)
@@ -131,6 +149,9 @@ func (s *SQLiteStore) SyncFromDir(dir string) error {
 	if _, err := tx.Exec(`DELETE FROM passport_files`); err != nil {
 		return fmt.Errorf("clearing passport_files: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM passport_fts`); err != nil {
+		return fmt.Errorf("clearing passport_fts: %w", err)
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	stmt, err := tx.Prepare(`
@@ -148,6 +169,12 @@ func (s *SQLiteStore) SyncFromDir(dir string) error {
 		return fmt.Errorf("preparing insert: %w", err)
 	}
 	defer stmt.Close()
+
+	ftsStmt, err := tx.Prepare(`INSERT INTO passport_fts (path, layer, content) VALUES (?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing fts insert: %w", err)
+	}
+	defer ftsStmt.Close()
 
 	seen := make(map[string]bool)
 
@@ -168,6 +195,11 @@ func (s *SQLiteStore) SyncFromDir(dir string) error {
 		}
 		if _, err := stmt.Exec(f.Path, f.Layer, f.MediaType, f.Sha256, f.Visibility, data, now); err != nil {
 			return fmt.Errorf("inserting %q: %w", f.Path, err)
+		}
+		if passport.IsTextFile(f.Path) {
+			if _, err := ftsStmt.Exec(f.Path, f.Layer, string(data)); err != nil {
+				return fmt.Errorf("indexing %q in fts: %w", f.Path, err)
+			}
 		}
 		seen[f.Path] = true
 	}
@@ -197,6 +229,11 @@ func (s *SQLiteStore) SyncFromDir(dir string) error {
 		}
 		if _, err := stmt.Exec(ex.path, ex.layer, ex.mediaType, passport.Sha256Bytes(data), "", data, now); err != nil {
 			return fmt.Errorf("inserting %q: %w", ex.path, err)
+		}
+		if passport.IsTextFile(ex.path) && ex.path != ".gitattributes" {
+			if _, err := ftsStmt.Exec(ex.path, ex.layer, string(data)); err != nil {
+				return fmt.Errorf("indexing %q in fts: %w", ex.path, err)
+			}
 		}
 		seen[ex.path] = true
 	}
@@ -425,4 +462,181 @@ func (d *DirStore) VerifyIntegrity() (*IntegrityReport, error) {
 
 func (d *DirStore) Close() error {
 	return nil
+}
+
+// Search queries passport_fts using SQLite FTS5 (BM25 + snippet), falling back to token scan.
+func (s *SQLiteStore) Search(query string, layerFilter string, limit int) ([]SearchMatch, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	terms := tokenizeQuery(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+
+	ftsExpr := buildFTSQuery(terms)
+	sqlQuery := `SELECT path, layer, -bm25(passport_fts) AS score, snippet(passport_fts, 2, '[', ']', '...', 24) FROM passport_fts WHERE passport_fts MATCH ?`
+	args := []any{ftsExpr}
+	if layerFilter != "" {
+		sqlQuery += ` AND (lower(layer) = lower(?) OR lower(path) = lower(?))`
+		args = append(args, layerFilter, layerFilter)
+	}
+	sqlQuery += ` ORDER BY bm25(passport_fts) LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(sqlQuery, args...)
+	if err == nil {
+		defer rows.Close()
+		var matches []SearchMatch
+		for rows.Next() {
+			var m SearchMatch
+			if scanErr := rows.Scan(&m.Path, &m.Layer, &m.Score, &m.Excerpt); scanErr == nil {
+				matches = append(matches, m)
+			}
+		}
+		if len(matches) > 0 {
+			return matches, nil
+		}
+	}
+
+	// Fallback to in-memory token scan over stored files
+	fileRows, qErr := s.db.Query(`SELECT path, layer, content FROM passport_files WHERE path != '.gitattributes'`)
+	if qErr != nil {
+		return nil, qErr
+	}
+	defer fileRows.Close()
+
+	var docs []searchableDoc
+	for fileRows.Next() {
+		var p, l string
+		var c []byte
+		if scanErr := fileRows.Scan(&p, &l, &c); scanErr == nil {
+			docs = append(docs, searchableDoc{path: p, layer: l, content: string(c)})
+		}
+	}
+	return scoreDocs(docs, terms, layerFilter, limit), nil
+}
+
+// Search performs token-based search across passport files in DirStore.
+func (d *DirStore) Search(query string, layerFilter string, limit int) ([]SearchMatch, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	terms := tokenizeQuery(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+
+	m, _, err := d.ReadManifest()
+	if err != nil {
+		return nil, err
+	}
+
+	var docs []searchableDoc
+	for _, f := range m.Files {
+		if f.Path == "manifest.json" || !passport.IsTextFile(f.Path) {
+			continue
+		}
+		content, rErr := d.ReadFile(f.Path)
+		if rErr != nil {
+			continue
+		}
+		docs = append(docs, searchableDoc{path: f.Path, layer: f.Layer, content: content})
+	}
+	return scoreDocs(docs, terms, layerFilter, limit), nil
+}
+
+type searchableDoc struct {
+	path    string
+	layer   string
+	content string
+}
+
+func tokenizeQuery(q string) []string {
+	parts := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+	})
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range parts {
+		if len([]rune(p)) < 3 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+func buildFTSQuery(terms []string) string {
+	quoted := make([]string, len(terms))
+	for i, t := range terms {
+		quoted[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
+	}
+	return strings.Join(quoted, " OR ")
+}
+
+func scoreDocs(docs []searchableDoc, terms []string, layerFilter string, limit int) []SearchMatch {
+	var matches []SearchMatch
+	lf := strings.ToLower(strings.TrimSpace(layerFilter))
+	for _, doc := range docs {
+		if lf != "" && strings.ToLower(doc.layer) != lf && strings.ToLower(doc.path) != lf {
+			continue
+		}
+		lower := strings.ToLower(doc.content)
+		hits := 0
+		firstIdx := -1
+		for _, t := range terms {
+			if idx := strings.Index(lower, t); idx >= 0 {
+				hits++
+				if firstIdx == -1 || idx < firstIdx {
+					firstIdx = idx
+				}
+			}
+		}
+		if hits == 0 {
+			continue
+		}
+		matches = append(matches, SearchMatch{
+			Path:    doc.path,
+			Layer:   doc.layer,
+			Score:   float64(hits) / float64(len(terms)),
+			Excerpt: extractWindow(doc.content, firstIdx, 240),
+		})
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].Score != matches[j].Score {
+			return matches[i].Score > matches[j].Score
+		}
+		return matches[i].Path < matches[j].Path
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	return matches
+}
+
+func extractWindow(content string, byteIdx int, maxLen int) string {
+	if byteIdx < 0 || len(content) <= maxLen {
+		if len(content) > maxLen {
+			return strings.TrimSpace(content[:maxLen]) + "..."
+		}
+		return strings.TrimSpace(content)
+	}
+	start := byteIdx - maxLen/3
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxLen
+	if end > len(content) {
+		end = len(content)
+	}
+	snippet := strings.TrimSpace(content[start:end])
+	if start > 0 {
+		snippet = "..." + snippet
+	}
+	if end < len(content) {
+		snippet = snippet + "..."
+	}
+	return snippet
 }

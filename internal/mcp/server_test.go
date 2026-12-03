@@ -361,3 +361,69 @@ func TestRemoteBridge(t *testing.T) {
 		t.Fatalf("unexpected bridge output: %s", out.String())
 	}
 }
+
+func TestCloudSchemaCompatibilityAndFTS5(t *testing.T) {
+	srv := setupTemplateSQLiteServer(t)
+
+	// layer_key alias on get_passport_layer
+	layerRes := decodeToolResult(t, sendRPC(t, srv, 1, "tools/call", map[string]any{
+		"name":      "get_passport_layer",
+		"arguments": map[string]any{"layer_key": "identity"},
+	}))
+	if layerRes.IsError || !strings.Contains(layerRes.Content[0].Text, "01-IDENTITY.md") {
+		t.Fatalf("expected layer_key compatibility, got: %+v", layerRes)
+	}
+
+	// check_claim_evidence uses FTS5 matches
+	evRes := decodeToolResult(t, sendRPC(t, srv, 2, "tools/call", map[string]any{
+		"name":      "check_claim_evidence",
+		"arguments": map[string]any{"claim": "evidencia epistémica"},
+	}))
+	if evRes.IsError || !strings.Contains(evRes.Content[0].Text, "AUDITORÍA DE EVIDENCIA EPISTÉMICA (FTS5)") {
+		t.Fatalf("expected FTS5 evidence output, got: %+v", evRes)
+	}
+
+	// resolve_context with layer_keys and query stays bounded by core-public visibility
+	ctxRes := decodeToolResult(t, sendRPC(t, srv, 3, "tools/call", map[string]any{
+		"name": "resolve_context",
+		"arguments": map[string]any{
+			"profile":    "core-public",
+			"layer_keys": []string{"identity", "governance"},
+		},
+	}))
+	if ctxRes.IsError {
+		t.Fatalf("unexpected resolve_context error: %+v", ctxRes)
+	}
+	if !strings.Contains(ctxRes.Content[0].Text, "01-IDENTITY.md") {
+		t.Fatalf("expected 01-IDENTITY.md in filtered context")
+	}
+	if strings.Contains(ctxRes.Content[0].Text, "05-GOVERNANCE.md") {
+		t.Fatalf("SECURITY VIOLATION: 05-GOVERNANCE.md leaked via layer_keys in core-public")
+	}
+}
+
+func TestRemoteBridgeSSEAndSessionID(t *testing.T) {
+	var seenSession string
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		seenSession = r.Header.Get("Mcp-Session-Id")
+		w.Header().Set("Mcp-Session-Id", "sess-123")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(rune('0'+calls)) + ",\"result\":{\"sse\":true}}\n\n"))
+	}))
+	defer ts.Close()
+
+	bridge := NewRemoteBridge(ts.URL, "tok")
+	var out bytes.Buffer
+	input := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+	if err := bridge.Serve(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("RemoteBridge SSE Serve failed: %v", err)
+	}
+	if seenSession != "sess-123" {
+		t.Fatalf("expected Mcp-Session-Id 'sess-123' on second request, got %q", seenSession)
+	}
+	if !strings.Contains(out.String(), `"sse":true`) {
+		t.Fatalf("expected parsed SSE JSON payload, got: %s", out.String())
+	}
+}

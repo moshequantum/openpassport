@@ -141,6 +141,39 @@ func TestDirStoreReadsAndVerifies(t *testing.T) {
 	}
 }
 
+func TestSQLiteAndDirStoreSearch(t *testing.T) {
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.SyncFromDir(templateDir(t)); err != nil {
+		t.Fatalf("SyncFromDir failed: %v", err)
+	}
+
+	sqlMatches, err := st.Search("OpenPassport", "", 5)
+	if err != nil {
+		t.Fatalf("SQLiteStore.Search failed: %v", err)
+	}
+	if len(sqlMatches) == 0 {
+		t.Fatalf("expected FTS5 search matches in SQLiteStore")
+	}
+
+	ds, err := NewDirStore(templateDir(t))
+	if err != nil {
+		t.Fatalf("NewDirStore failed: %v", err)
+	}
+	defer func() { _ = ds.Close() }()
+
+	dirMatches, err := ds.Search("OpenPassport", "", 5)
+	if err != nil {
+		t.Fatalf("DirStore.Search failed: %v", err)
+	}
+	if len(dirMatches) == 0 {
+		t.Fatalf("expected search matches in DirStore")
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

@@ -41,7 +41,7 @@ func main() {
 	case "passport":
 		handlePassport(os.Args[2:])
 
-	case "init", "lint", "build", "verify", "export":
+	case "init", "lint", "build", "verify", "export", "diff":
 		handlePassport(os.Args[1:])
 
 	case "update":
@@ -72,6 +72,7 @@ Comandos disponibles:
   lint [dir]       Audita el directorio (CRLF, capas ausentes, consistencia)
   build [dir]      Compila, calcula SHA-256, sella manifestSelfHash y emite receipt
   verify [dir]     Verificación criptográfica read-only de integridad
+  diff [dir]       Muestra diferencias entre el directorio y manifest.json
   export [dir]     Empaqueta un perfil de seguridad (.tar.gz) determinista
   mcp [opciones]   Inicia el servidor MCP sobre stdio (SQLite, directorio o bridge --remote)
   update           Verifica nuevas versiones y manifiestos criptográficos SHA256SUMS
@@ -242,6 +243,33 @@ func handlePassport(args []string) {
 			os.Exit(1)
 		}
 
+	case "diff":
+		fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+		jsonOut := fs.Bool("json", false, "Salida en formato JSON estructurado")
+		if err := fs.Parse(subArgs); err != nil {
+			os.Exit(2)
+		}
+		rep, err := passport.DiffPassport(absDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", fmt.Sprintf("Error ejecutando diff: %v", err)))
+			os.Exit(1)
+		}
+		if *jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(rep)
+		} else if rep.Clean {
+			fmt.Println(formatMsg("✅", "[CLEAN] Sin cambios respecto a manifest.json."))
+		} else {
+			fmt.Printf("%s\n", formatMsg("⚠️", fmt.Sprintf("Se detectaron %d archivos con diferencias:", len(rep.Changes))))
+			for _, ch := range rep.Changes {
+				fmt.Printf("  - [%s] %s\n", ch.Status, ch.Path)
+			}
+		}
+		if !rep.Clean {
+			os.Exit(1)
+		}
+
 	case "export":
 		fs := flag.NewFlagSet("export", flag.ContinueOnError)
 		profile := fs.String("profile", "core-public", "ID del perfil a exportar (core-public, full)")
@@ -382,7 +410,7 @@ func handleMCP(args []string) {
 		_ = st.Close()
 	}()
 
-	srv := mcp.NewServer(st)
+	srv := mcp.NewServerWithVersion(st, Version)
 	if err = srv.ServeStdio(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error en servidor MCP: %v\n", err)
 		os.Exit(1)

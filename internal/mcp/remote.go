@@ -18,6 +18,7 @@ type RemoteBridge struct {
 	RemoteURL string
 	Token     string
 	Client    *http.Client
+	SessionID string
 }
 
 // NewRemoteBridge constructs a RemoteBridge targeting remoteURL with an optional Bearer token.
@@ -59,20 +60,7 @@ func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
 
 		isNotification := len(req.ID) == 0 || string(req.ID) == "null"
 
-		httpReq, err := http.NewRequest(http.MethodPost, b.RemoteURL, bytes.NewBufferString(line))
-		if err != nil {
-			if !isNotification {
-				b.writeError(w, req.ID, -32603, "creating remote request: "+err.Error())
-			}
-			continue
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "application/json")
-		if b.Token != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+b.Token)
-		}
-
-		resp, err := b.Client.Do(httpReq)
+		resp, body, err := b.doWithRetry(line, 2)
 		if err != nil {
 			if !isNotification {
 				b.writeError(w, req.ID, -32603, "remote request failed: "+err.Error())
@@ -80,11 +68,13 @@ func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
 			continue
 		}
 
-		body, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
+		if sid := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); sid != "" {
+			b.SessionID = sid
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized {
 			if !isNotification {
-				b.writeError(w, req.ID, -32603, "reading remote response: "+readErr.Error())
+				b.writeError(w, req.ID, -32001, fmt.Sprintf("remote HTTP 401 Unauthorized: token inválido o expirado (%s)", strings.TrimSpace(string(body))))
 			}
 			continue
 		}
@@ -96,13 +86,25 @@ func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
 			continue
 		}
 
-		trimmed := strings.TrimSpace(string(body))
-		if trimmed == "" || isNotification {
+		if isNotification {
 			continue
 		}
 
-		if _, err := fmt.Fprintf(w, "%s\n", trimmed); err != nil {
-			return fmt.Errorf("writing bridge response: %w", err)
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		var payloads []string
+		if strings.Contains(ct, "text/event-stream") {
+			payloads = extractSSEPayloads(body)
+		} else {
+			trimmed := strings.TrimSpace(string(body))
+			if trimmed != "" {
+				payloads = []string{trimmed}
+			}
+		}
+
+		for _, payload := range payloads {
+			if _, err := fmt.Fprintf(w, "%s\n", payload); err != nil {
+				return fmt.Errorf("writing bridge response: %w", err)
+			}
 		}
 	}
 
@@ -110,6 +112,72 @@ func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
 		return fmt.Errorf("reading input: %w", err)
 	}
 	return nil
+}
+
+func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response, []byte, error) {
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+		}
+		httpReq, err := http.NewRequest(http.MethodPost, b.RemoteURL, bytes.NewBufferString(line))
+		if err != nil {
+			return nil, nil, fmt.Errorf("creating remote request: %w", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json, text/event-stream")
+		if b.Token != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+b.Token)
+		}
+		if b.SessionID != "" {
+			httpReq.Header.Set("Mcp-Session-Id", b.SessionID)
+		}
+
+		resp, err := b.Client.Do(httpReq)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+			lastErr = fmt.Errorf("remote HTTP %d", resp.StatusCode)
+			if attempt < maxRetries {
+				continue
+			}
+		}
+		return resp, body, nil
+	}
+	return nil, nil, lastErr
+}
+
+func extractSSEPayloads(body []byte) []string {
+	var out []string
+	var current []string
+	for _, rawLine := range strings.Split(string(body), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if line == "" {
+			if len(current) > 0 {
+				out = append(out, strings.Join(current, "\n"))
+				current = nil
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data != "" && data != "[DONE]" {
+				current = append(current, data)
+			}
+		}
+	}
+	if len(current) > 0 {
+		out = append(out, strings.Join(current, "\n"))
+	}
+	return out
 }
 
 func (b *RemoteBridge) writeError(w io.Writer, id json.RawMessage, code int, msg string) {

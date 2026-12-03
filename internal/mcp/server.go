@@ -13,7 +13,7 @@ import (
 
 const (
 	ServerName    = "multiversa/mcp-passport"
-	ServerVersion = "1.0.0"
+	ServerVersion = "1.2.0"
 	ProtocolVer   = "2024-11-05"
 )
 
@@ -71,12 +71,22 @@ type CallToolResult struct {
 
 // Server implements the OpenPassport MCP server over JSON-RPC 2.0 stdio.
 type Server struct {
-	store store.PassportStore
+	store   store.PassportStore
+	version string
 }
 
 // NewServer creates a new MCP Server backed by the provided PassportStore.
 func NewServer(st store.PassportStore) *Server {
-	return &Server{store: st}
+	return &Server{store: st, version: ServerVersion}
+}
+
+// NewServerWithVersion creates a new MCP Server with an explicit serverInfo version.
+func NewServerWithVersion(st store.PassportStore, version string) *Server {
+	v := strings.TrimSpace(version)
+	if v == "" || v == "dev" {
+		v = ServerVersion
+	}
+	return &Server{store: st, version: v}
 }
 
 var canonicalResources = []Resource{
@@ -186,8 +196,11 @@ var canonicalTools = []Tool{
 					"type":        "string",
 					"description": "Nombre de capa: identity, doctrine, voice, offer, governance, state, evidence, master-prompt",
 				},
+				"layer_key": map[string]any{
+					"type":        "string",
+					"description": "Alias compatible con Cloud MCP para el nombre de capa.",
+				},
 			},
-			"required": []string{"layer"},
 		},
 	},
 	{
@@ -200,19 +213,26 @@ var canonicalTools = []Tool{
 					"type":        "string",
 					"description": "Nombre de capa: identity, doctrine, voice, offer, governance, state, evidence, master-prompt",
 				},
+				"layer_key": map[string]any{
+					"type":        "string",
+					"description": "Alias compatible con Cloud MCP para el nombre de capa.",
+				},
 			},
-			"required": []string{"layer"},
 		},
 	},
 	{
 		Name:        "check_claim_evidence",
-		Description: "Contrasta una afirmación o hecho contra las evidencias epistémicas de la capa 07-EVIDENCE.md.",
+		Description: "Contrasta una afirmación o hecho contra las evidencias indexadas (FTS5) y 07-EVIDENCE.md.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"claim": map[string]any{
 					"type":        "string",
 					"description": "Afirmación a verificar con evidencia epistémica.",
+				},
+				"layer_key": map[string]any{
+					"type":        "string",
+					"description": "Capa opcional para restringir la búsqueda (por defecto busca en todo el pasaporte).",
 				},
 			},
 			"required": []string{"claim"},
@@ -228,6 +248,19 @@ var canonicalTools = []Tool{
 					"type":        "string",
 					"description": "Perfil de exportación (ej. core-public, operational-private, full)",
 					"default":     "core-public",
+				},
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Consulta o intención opcional para filtrar capas relevantes dentro del perfil.",
+				},
+				"intent": map[string]any{
+					"type":        "string",
+					"description": "Alias de query.",
+				},
+				"layer_keys": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Lista opcional de capas específicas dentro del perfil.",
 				},
 			},
 		},
@@ -316,7 +349,7 @@ func (s *Server) HandleRequest(req jsonRPCRequest) *jsonRPCResponse {
 				},
 				"serverInfo": map[string]string{
 					"name":    ServerName,
-					"version": ServerVersion,
+					"version": s.version,
 				},
 			},
 		}
@@ -437,7 +470,10 @@ func (s *Server) callTool(name string, args map[string]any) (*CallToolResult, *j
 		return textResult(content), nil
 
 	case "get_layer_content", "get_passport_layer":
-		layerKey := strings.ToLower(strings.TrimSpace(stringArg(args, "layer")))
+		layerKey := strings.ToLower(strings.TrimSpace(firstNonEmpty(stringArg(args, "layer"), stringArg(args, "layer_key"))))
+		if layerKey == "" {
+			return textError("Error: se requiere el parámetro 'layer' o 'layer_key'."), nil
+		}
 		fileName, ok := layerFileMap[layerKey]
 		if !ok {
 			return textError(fmt.Sprintf("Capa no válida: %s", layerKey)), nil
@@ -450,12 +486,36 @@ func (s *Server) callTool(name string, args map[string]any) (*CallToolResult, *j
 
 	case "check_claim_evidence":
 		claim := strings.TrimSpace(stringArg(args, "claim"))
-		evidenceContent, err := s.store.ReadFile("07-EVIDENCE.md")
-		if err != nil {
+		if claim == "" {
+			return textError("Error: el parámetro 'claim' es obligatorio."), nil
+		}
+		layerFilter := strings.ToLower(strings.TrimSpace(firstNonEmpty(stringArg(args, "layer_key"), stringArg(args, "layer"))))
+		matches, searchErr := s.store.Search(claim, layerFilter, 5)
+		if searchErr != nil {
+			return textError(fmt.Sprintf("Error buscando evidencia: %v", searchErr)), nil
+		}
+
+		evidenceContent, evErr := s.store.ReadFile("07-EVIDENCE.md")
+		if evErr != nil && len(matches) == 0 {
 			return textError("Error: 07-EVIDENCE.md no encontrado en el pasaporte."), nil
 		}
-		out := fmt.Sprintf("# AUDITORÍA DE EVIDENCIA EPISTÉMICA\n\n**Afirmación a Contrastar:**\n> %q\n\n**Evidencia Canónica (07-EVIDENCE.md):**\n\n%s", claim, evidenceContent)
-		return textResult(out), nil
+
+		var sb strings.Builder
+		sb.WriteString("# AUDITORÍA DE EVIDENCIA EPISTÉMICA (FTS5)\n\n")
+		sb.WriteString(fmt.Sprintf("**Afirmación a Contrastar:**\n> %q\n\n", claim))
+		if len(matches) > 0 {
+			sb.WriteString(fmt.Sprintf("**Coincidencias Verificadas (%d):**\n\n", len(matches)))
+			for _, m := range matches {
+				sb.WriteString(fmt.Sprintf("- **%s** (capa `%s`, score `%.2f`):\n  > %s\n\n", m.Path, m.Layer, m.Score, m.Excerpt))
+			}
+		} else {
+			sb.WriteString("**Coincidencias Directas:** Ninguna coincidencia indexada para los términos de la afirmación.\n\n")
+		}
+		if evidenceContent != "" {
+			sb.WriteString("**Referencia Canónica (07-EVIDENCE.md):**\n\n")
+			sb.WriteString(evidenceContent)
+		}
+		return textResult(sb.String()), nil
 
 	case "resolve_context":
 		return s.resolveContext(args), nil
@@ -526,6 +586,38 @@ func (s *Server) resolveContext(args map[string]any) *CallToolResult {
 		allowedFiles["MASTER-PROMPT.md"] = true
 	}
 
+	// Optional layer_keys filter (still strictly bounded by profile + visibility)
+	if requestedKeys := stringSliceArg(args, "layer_keys"); len(requestedKeys) > 0 {
+		wantedFiles := make(map[string]bool)
+		for _, k := range requestedKeys {
+			if fn, ok := layerFileMap[strings.ToLower(strings.TrimSpace(k))]; ok {
+				wantedFiles[fn] = true
+			}
+		}
+		for p := range allowedFiles {
+			if !wantedFiles[p] {
+				delete(allowedFiles, p)
+			}
+		}
+	}
+
+	// Optional query/intent filter via store.Search (still bounded by profile + visibility)
+	query := strings.TrimSpace(firstNonEmpty(stringArg(args, "query"), stringArg(args, "intent")))
+	if query != "" {
+		matches, sErr := s.store.Search(query, "", 16)
+		if sErr == nil {
+			matchedPaths := make(map[string]bool, len(matches))
+			for _, m := range matches {
+				matchedPaths[m.Path] = true
+			}
+			for p := range allowedFiles {
+				if p != "MASTER-PROMPT.md" && !matchedPaths[p] {
+					delete(allowedFiles, p)
+				}
+			}
+		}
+	}
+
 	precedenceOrder := []string{
 		"MASTER-PROMPT.md",
 		"05-GOVERNANCE.md",
@@ -554,6 +646,38 @@ func (s *Server) resolveContext(args map[string]any) *CallToolResult {
 	}
 
 	return textResult(sb.String())
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func stringSliceArg(args map[string]any, key string) []string {
+	if args == nil {
+		return nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch arr := v.(type) {
+	case []string:
+		return arr
+	case []any:
+		var out []string
+		for _, item := range arr {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func stringArg(args map[string]any, key string) string {

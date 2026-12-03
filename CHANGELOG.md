@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-03
+
+### Added
+- SQLite FTS5 full-text indexing (`passport_fts` with BM25 + snippet extraction) in `internal/store` (`SQLiteStore.Search` and `DirStore.Search` fallback).
+- `openpassport diff [dir]` CLI command (`internal/passport/diff.go`) to inspect `modified`, `missing`, `crlf`, and `untracked` drift against `manifest.json` before building.
+- `RemoteBridge` support for `text/event-stream` (SSE) responses, `Mcp-Session-Id` propagation, transient `502/503/504` retries with backoff, and explicit `401 Unauthorized` diagnostics.
+
+### Changed
+- Aligned `internal/mcp` tool schemas (`layer` / `layer_key`, `query` / `intent` / `layer_keys`, and FTS5-backed `check_claim_evidence`) with MultiversaOS Cloud MCP.
+- Injected build `Version` into MCP `serverInfo.version` via `NewServerWithVersion`.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added
