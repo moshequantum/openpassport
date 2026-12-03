@@ -141,22 +141,35 @@ Output:
 
 ## 🤖 Model Context Protocol (MCP)
 
-OpenPassport ships with an official MCP server located in `packages/mcp-passport`. Connect it directly to **Cursor**, **Claude Desktop**, or **Windsurf**:
+OpenPassport ships with a native **Go + SQLite** MCP server built directly into the `openpassport` binary (zero Node.js runtime required). Connect it directly to **Cursor**, **Claude Desktop**, **Antigravity**, or **Windsurf**:
 
 ```json
 {
   "mcpServers": {
     "openpassport": {
-      "command": "node",
-      "args": ["/path/to/openpassport/packages/mcp-passport/dist/cli.js", "--passport", "./docs/passport-context"]
+      "command": "openpassport",
+      "args": ["mcp", "--passport", "./docs/passport-context", "--db", "./passport.db"]
+    }
+  }
+}
+```
+
+You can also bridge a local stdio client to a remote Streamable HTTP endpoint (such as MultiversaOS Cloud Runtime):
+
+```json
+{
+  "mcpServers": {
+    "openpassport-cloud": {
+      "command": "openpassport",
+      "args": ["mcp", "--remote", "https://mcp.multiversa.group/mcp", "--token", "YOUR_TOKEN"]
     }
   }
 }
 ```
 
 ### Exposed Capabilities:
-* **Resources:** `passport://identity`, `passport://doctrine`, `passport://voice`, `passport://offer`, `passport://governance`, `passport://current-state`, `passport://evidence`, `passport://manifest`, `passport://master-prompt`.
-* **Tools:** `get_layer_content`, `check_claim_evidence`, `resolve_context` (Fail-Closed), `verify_passport_integrity`, `get_passport_manifest`.
+* **Resources:** `passport://identity`, `passport://doctrine`, `passport://voice`, `passport://offer`, `passport://governance`, `passport://current-state`, `passport://state`, `passport://evidence`, `passport://manifest`, `passport://master-prompt`.
+* **Tools:** `get_passport_manifest`, `get_passport_layer`, `get_layer_content`, `check_claim_evidence`, `resolve_context` (Fail-Closed), `verify_passport_integrity`.
 
 ---
 

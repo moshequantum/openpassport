@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/moshequantum/openpassport/internal/mcp"
 	"github.com/moshequantum/openpassport/internal/passport"
+	"github.com/moshequantum/openpassport/internal/store"
 )
 
 // Version is injected at build time via -ldflags "-X main.Version=..."
@@ -45,6 +47,9 @@ func main() {
 	case "update":
 		handleUpdate(os.Args[2:])
 
+	case "mcp":
+		handleMCP(os.Args[2:])
+
 	case "help", "--help", "-h":
 		printUsage()
 		os.Exit(0)
@@ -68,6 +73,7 @@ Comandos disponibles:
   build [dir]      Compila, calcula SHA-256, sella manifestSelfHash y emite receipt
   verify [dir]     Verificación criptográfica read-only de integridad
   export [dir]     Empaqueta un perfil de seguridad (.tar.gz) determinista
+  mcp [opciones]   Inicia el servidor MCP sobre stdio (SQLite, directorio o bridge --remote)
   update           Verifica nuevas versiones y manifiestos criptográficos SHA256SUMS
   version          Muestra la versión de openpassport CLI
 
@@ -299,5 +305,86 @@ func handleUpdate(args []string) {
 		fmt.Printf("  • Actualizar con Go:       %s\n", rep.InstallCommand)
 	} else {
 		fmt.Println(formatMsg("✅", fmt.Sprintf("openpassport está actualizado (%s).", rep.LatestVersion)))
+	}
+}
+
+func handleMCP(args []string) {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	passportDir := fs.String("passport", "", "Directorio del pasaporte OpenPassport a sincronizar/leer")
+	dbPath := fs.String("db", "", "Ruta a la base de datos SQLite local (ej. passport.db)")
+	remoteURL := fs.String("remote", "", "URL remota HTTP MCP para modo bridge stdio-to-HTTP")
+	token := fs.String("token", "", "Token Bearer opcional para el modo --remote")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+
+	if *remoteURL != "" {
+		tok := *token
+		if tok == "" {
+			tok = os.Getenv("OPENPASSPORT_MCP_TOKEN")
+		}
+		bridge := mcp.NewRemoteBridge(*remoteURL, tok)
+		if err := bridge.ServeStdio(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error en bridge MCP remoto: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	dir := *passportDir
+	if dir == "" && *dbPath == "" {
+		// Allow positional dir if provided, otherwise default to current directory.
+		if fs.NArg() > 0 {
+			dir = fs.Arg(0)
+		} else {
+			dir = "."
+		}
+	}
+
+	var st store.PassportStore
+	var err error
+
+	if *dbPath != "" {
+		sqlStore, openErr := store.OpenSQLite(*dbPath)
+		if openErr != nil {
+			fmt.Fprintf(os.Stderr, "Error abriendo SQLite (%s): %v\n", *dbPath, openErr)
+			os.Exit(1)
+		}
+		if dir != "" {
+			if syncErr := sqlStore.SyncFromDir(dir); syncErr != nil {
+				_ = sqlStore.Close()
+				fmt.Fprintf(os.Stderr, "Error sincronizando pasaporte desde %s: %v\n", dir, syncErr)
+				os.Exit(1)
+			}
+		}
+		st = sqlStore
+	} else {
+		// In-memory SQLite synced from passport directory if manifest.json exists,
+		// falling back to DirStore if manifest.json is missing so Fail-Closed tools can report cleanly.
+		sqlStore, openErr := store.OpenSQLite(":memory:")
+		if openErr != nil {
+			fmt.Fprintf(os.Stderr, "Error inicializando store en memoria: %v\n", openErr)
+			os.Exit(1)
+		}
+		if syncErr := sqlStore.SyncFromDir(dir); syncErr != nil {
+			_ = sqlStore.Close()
+			dirStore, dErr := store.NewDirStore(dir)
+			if dErr != nil {
+				fmt.Fprintf(os.Stderr, "Error abriendo directorio %s: %v\n", dir, dErr)
+				os.Exit(1)
+			}
+			st = dirStore
+		} else {
+			st = sqlStore
+		}
+	}
+	defer func() {
+		_ = st.Close()
+	}()
+
+	srv := mcp.NewServer(st)
+	if err = srv.ServeStdio(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error en servidor MCP: %v\n", err)
+		os.Exit(1)
 	}
 }

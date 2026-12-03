@@ -1,0 +1,149 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/moshequantum/openpassport/internal/passport"
+)
+
+func templateDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "templates", "open-passport-template"))
+	if err != nil {
+		t.Fatalf("resolving template dir: %v", err)
+	}
+	return dir
+}
+
+func TestSQLiteRoundTripAndVerify(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "passport.db")
+	st, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+
+	tpl := templateDir(t)
+	if err := st.SyncFromDir(tpl); err != nil {
+		_ = st.Close()
+		t.Fatalf("SyncFromDir failed: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	// Re-open the persisted SQLite database without SyncFromDir
+	reopened, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("reopening SQLite failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	manifest, raw, err := reopened.ReadManifest()
+	if err != nil {
+		t.Fatalf("ReadManifest failed: %v", err)
+	}
+	if manifest.Kind != "PASSPORT-CONTEXT" || raw == "" {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+
+	for _, name := range []string{
+		"01-IDENTITY.md",
+		"02-DOCTRINE.md",
+		"03-VOICE.md",
+		"04-OFFER.md",
+		"05-GOVERNANCE.md",
+		"06-CURRENT-STATE.md",
+		"07-EVIDENCE.md",
+		"MASTER-PROMPT.md",
+	} {
+		content, err := reopened.ReadFile(name)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) failed: %v", name, err)
+		}
+		if strings.TrimSpace(content) == "" {
+			t.Fatalf("ReadFile(%s) returned empty content", name)
+		}
+	}
+
+	report, err := reopened.VerifyIntegrity()
+	if err != nil {
+		t.Fatalf("VerifyIntegrity failed: %v", err)
+	}
+	if !report.Valid || !report.SelfHashMatches || report.HasCRLF || !report.HasGitAttributes {
+		t.Fatalf("expected valid integrity report, got: %+v", report)
+	}
+}
+
+func TestSQLiteTamperedDetectsMismatch(t *testing.T) {
+	workDir := t.TempDir()
+	if err := passport.InitPassport(workDir, "Test Passport", "Moshe"); err != nil {
+		t.Fatalf("InitPassport failed: %v", err)
+	}
+	if _, err := passport.BuildPassport(workDir, passport.BuildOptions{
+		Name:       "Test Passport",
+		Originator: "Moshe",
+		AsOf:       "2026-12-03",
+	}); err != nil {
+		t.Fatalf("BuildPassport failed: %v", err)
+	}
+
+	// Tamper with 01-IDENTITY.md after build
+	if err := os.WriteFile(filepath.Join(workDir, "01-IDENTITY.md"), []byte("# TAMPERED\n"), 0o644); err != nil {
+		t.Fatalf("tampering file: %v", err)
+	}
+
+	st, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.SyncFromDir(workDir); err != nil {
+		t.Fatalf("SyncFromDir failed: %v", err)
+	}
+
+	report, err := st.VerifyIntegrity()
+	if err != nil {
+		t.Fatalf("VerifyIntegrity failed: %v", err)
+	}
+	if report.Valid {
+		t.Fatalf("expected VerifyIntegrity to fail on tampered file, got valid=true")
+	}
+	if len(report.Errors) == 0 {
+		t.Fatalf("expected non-empty errors for tampered file")
+	}
+}
+
+func TestDirStoreReadsAndVerifies(t *testing.T) {
+	ds, err := NewDirStore(templateDir(t))
+	if err != nil {
+		t.Fatalf("NewDirStore failed: %v", err)
+	}
+	defer func() { _ = ds.Close() }()
+
+	content, err := ds.ReadFile("01-IDENTITY.md")
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if !strings.Contains(content, "01-IDENTITY.md") {
+		t.Fatalf("expected 01-IDENTITY.md content, got: %q", content[:min(80, len(content))])
+	}
+
+	report, err := ds.VerifyIntegrity()
+	if err != nil {
+		t.Fatalf("VerifyIntegrity failed: %v", err)
+	}
+	if !report.Valid || !report.SelfHashMatches {
+		t.Fatalf("expected valid DirStore integrity report, got: %+v", report)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

@@ -1,0 +1,584 @@
+package mcp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/moshequantum/openpassport/internal/store"
+)
+
+const (
+	ServerName    = "multiversa/mcp-passport"
+	ServerVersion = "1.0.0"
+	ProtocolVer   = "2024-11-05"
+)
+
+// JSON-RPC 2.0 structures
+
+type jsonRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type jsonRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *jsonRPCError   `json:"error,omitempty"`
+}
+
+type jsonRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// MCP protocol types
+
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MimeType    string `json:"mimeType"`
+}
+
+type ResourceContent struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType"`
+	Text     string `json:"text"`
+}
+
+type Tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+type TextContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type CallToolResult struct {
+	Content []TextContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+// Server implements the OpenPassport MCP server over JSON-RPC 2.0 stdio.
+type Server struct {
+	store store.PassportStore
+}
+
+// NewServer creates a new MCP Server backed by the provided PassportStore.
+func NewServer(st store.PassportStore) *Server {
+	return &Server{store: st}
+}
+
+var canonicalResources = []Resource{
+	{
+		URI:         "passport://identity",
+		Name:        "01-IDENTITY.md",
+		Description: "Identidad estable, pilares, qué es y qué NO es",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://doctrine",
+		Name:        "02-DOCTRINE.md",
+		Description: "Axiomas innegociables, principios y militancia anti-slop",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://voice",
+		Name:        "03-VOICE.md",
+		Description: "Matriz de contraste, whitelist de autor y palabras tabú",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://offer",
+		Name:        "04-OFFER.md",
+		Description: "Catálogo cerrado de entregables con límites estrictos",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://governance",
+		Name:        "05-GOVERNANCE.md",
+		Description: "Reparto de autoridad, deslindes legales e invariante de privacidad",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://current-state",
+		Name:        "06-CURRENT-STATE.md",
+		Description: "Invariante temporal con fecha de corte estricta (asOf)",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://state",
+		Name:        "06-CURRENT-STATE.md",
+		Description: "Invariante temporal (alias)",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://evidence",
+		Name:        "07-EVIDENCE.md",
+		Description: "Clasificación epistemológica en 5 niveles de certeza",
+		MimeType:    "text/markdown",
+	},
+	{
+		URI:         "passport://manifest",
+		Name:        "manifest.json",
+		Description: "Manifiesto criptográfico determinista OpenPassport v1.0",
+		MimeType:    "application/json",
+	},
+	{
+		URI:         "passport://master-prompt",
+		Name:        "MASTER-PROMPT.md",
+		Description: "Prompt intérprete de IA con fórmula matemática de precedencia",
+		MimeType:    "text/markdown",
+	},
+}
+
+var resourceFileMap = map[string]string{
+	"passport://identity":      "01-IDENTITY.md",
+	"passport://doctrine":      "02-DOCTRINE.md",
+	"passport://voice":         "03-VOICE.md",
+	"passport://offer":         "04-OFFER.md",
+	"passport://governance":    "05-GOVERNANCE.md",
+	"passport://current-state": "06-CURRENT-STATE.md",
+	"passport://state":         "06-CURRENT-STATE.md",
+	"passport://evidence":      "07-EVIDENCE.md",
+	"passport://manifest":      "manifest.json",
+	"passport://master-prompt": "MASTER-PROMPT.md",
+}
+
+var layerFileMap = map[string]string{
+	"identity":      "01-IDENTITY.md",
+	"doctrine":      "02-DOCTRINE.md",
+	"voice":         "03-VOICE.md",
+	"offer":         "04-OFFER.md",
+	"governance":    "05-GOVERNANCE.md",
+	"state":         "06-CURRENT-STATE.md",
+	"current-state": "06-CURRENT-STATE.md",
+	"evidence":      "07-EVIDENCE.md",
+	"master-prompt": "MASTER-PROMPT.md",
+}
+
+var canonicalTools = []Tool{
+	{
+		Name:        "get_passport_manifest",
+		Description: "Obtiene el manifiesto criptográfico y los metadatos de OpenPassport v1.0.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "get_passport_layer",
+		Description: "Recupera una capa semántica específica del pasaporte.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"layer": map[string]any{
+					"type":        "string",
+					"description": "Nombre de capa: identity, doctrine, voice, offer, governance, state, evidence, master-prompt",
+				},
+			},
+			"required": []string{"layer"},
+		},
+	},
+	{
+		Name:        "get_layer_content",
+		Description: "Alias de get_passport_layer: Recupera el contenido textual de una capa canónica.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"layer": map[string]any{
+					"type":        "string",
+					"description": "Nombre de capa: identity, doctrine, voice, offer, governance, state, evidence, master-prompt",
+				},
+			},
+			"required": []string{"layer"},
+		},
+	},
+	{
+		Name:        "check_claim_evidence",
+		Description: "Contrasta una afirmación o hecho contra las evidencias epistémicas de la capa 07-EVIDENCE.md.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"claim": map[string]any{
+					"type":        "string",
+					"description": "Afirmación a verificar con evidencia epistémica.",
+				},
+			},
+			"required": []string{"claim"},
+		},
+	},
+	{
+		Name:        "resolve_context",
+		Description: "Resuelve y consolida el contexto bajo la estricta jerarquía de precedencia matemática (Fail-Closed).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"profile": map[string]any{
+					"type":        "string",
+					"description": "Perfil de exportación (ej. core-public, operational-private, full)",
+					"default":     "core-public",
+				},
+			},
+		},
+	},
+	{
+		Name:        "verify_passport_integrity",
+		Description: "Audita la integridad criptográfica SHA-256 y normalización LF del pasaporte.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+}
+
+// ServeStdio runs the JSON-RPC 2.0 MCP server on os.Stdin and os.Stdout.
+func (s *Server) ServeStdio() error {
+	fmt.Fprintln(os.Stderr, "[openpassport-mcp] Servidor MCP iniciado sobre stdio")
+	return s.Serve(os.Stdin, os.Stdout)
+}
+
+// Serve reads newline-delimited JSON-RPC 2.0 messages from r and writes responses to w.
+func (s *Server) Serve(r io.Reader, w io.Writer) error {
+	scanner := bufio.NewScanner(r)
+	// Allow up to 16MB per JSON-RPC message
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	enc := json.NewEncoder(w)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		var req jsonRPCRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			_ = enc.Encode(jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &jsonRPCError{Code: -32700, Message: "Parse error: " + err.Error()},
+			})
+			continue
+		}
+
+		// Notifications have no ID; do not send a response.
+		isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+		resp := s.HandleRequest(req)
+		if isNotification && resp == nil {
+			continue
+		}
+		if resp != nil {
+			if err := enc.Encode(resp); err != nil {
+				return fmt.Errorf("writing response: %w", err)
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("reading input: %w", err)
+	}
+	return nil
+}
+
+// HandleRequest dispatches a single JSON-RPC 2.0 request.
+// Returns nil for notifications that require no response.
+func (s *Server) HandleRequest(req jsonRPCRequest) *jsonRPCResponse {
+	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+
+	switch req.Method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &params)
+		ver := ProtocolVer
+		if params.ProtocolVersion != "" {
+			ver = params.ProtocolVersion
+		}
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": ver,
+				"capabilities": map[string]any{
+					"tools":     map[string]any{},
+					"resources": map[string]any{},
+				},
+				"serverInfo": map[string]string{
+					"name":    ServerName,
+					"version": ServerVersion,
+				},
+			},
+		}
+
+	case "notifications/initialized", "initialized":
+		if isNotification {
+			return nil
+		}
+		return &jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "ping":
+		return &jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "resources/list":
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": canonicalResources},
+		}
+
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || params.URI == "" {
+			return &jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &jsonRPCError{Code: -32602, Message: "Invalid params: uri is required"},
+			}
+		}
+		fileName, ok := resourceFileMap[params.URI]
+		if !ok {
+			return &jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &jsonRPCError{Code: -32602, Message: fmt.Sprintf("Recurso no reconocido: %s", params.URI)},
+			}
+		}
+		content, err := s.store.ReadFile(fileName)
+		if err != nil {
+			return &jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &jsonRPCError{Code: -32603, Message: fmt.Sprintf("El archivo %s no existe en el store: %v", fileName, err)},
+			}
+		}
+		mimeType := "text/markdown"
+		if strings.HasSuffix(fileName, ".json") {
+			mimeType = "application/json"
+		}
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []ResourceContent{
+					{
+						URI:      params.URI,
+						MimeType: mimeType,
+						Text:     content,
+					},
+				},
+			},
+		}
+
+	case "tools/list":
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"tools": canonicalTools},
+		}
+
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || params.Name == "" {
+			return &jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &jsonRPCError{Code: -32602, Message: "Invalid params: tool name is required"},
+			}
+		}
+		res, rpcErr := s.callTool(params.Name, params.Arguments)
+		if rpcErr != nil {
+			return &jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   rpcErr,
+			}
+		}
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  res,
+		}
+
+	default:
+		if isNotification {
+			return nil
+		}
+		return &jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &jsonRPCError{Code: -32601, Message: fmt.Sprintf("Method not found: %s", req.Method)},
+		}
+	}
+}
+
+func (s *Server) callTool(name string, args map[string]any) (*CallToolResult, *jsonRPCError) {
+	switch name {
+	case "get_passport_manifest":
+		content, err := s.store.ReadFile("manifest.json")
+		if err != nil {
+			return textError("Error: manifest.json no encontrado."), nil
+		}
+		return textResult(content), nil
+
+	case "get_layer_content", "get_passport_layer":
+		layerKey := strings.ToLower(strings.TrimSpace(stringArg(args, "layer")))
+		fileName, ok := layerFileMap[layerKey]
+		if !ok {
+			return textError(fmt.Sprintf("Capa no válida: %s", layerKey)), nil
+		}
+		text, err := s.store.ReadFile(fileName)
+		if err != nil {
+			return textError(fmt.Sprintf("Archivo %s no encontrado.", fileName)), nil
+		}
+		return textResult(text), nil
+
+	case "check_claim_evidence":
+		claim := strings.TrimSpace(stringArg(args, "claim"))
+		evidenceContent, err := s.store.ReadFile("07-EVIDENCE.md")
+		if err != nil {
+			return textError("Error: 07-EVIDENCE.md no encontrado en el pasaporte."), nil
+		}
+		out := fmt.Sprintf("# AUDITORÍA DE EVIDENCIA EPISTÉMICA\n\n**Afirmación a Contrastar:**\n> %q\n\n**Evidencia Canónica (07-EVIDENCE.md):**\n\n%s", claim, evidenceContent)
+		return textResult(out), nil
+
+	case "resolve_context":
+		return s.resolveContext(args), nil
+
+	case "verify_passport_integrity":
+		report, err := s.store.VerifyIntegrity()
+		if err != nil {
+			return textError(fmt.Sprintf("Error verificando integridad: %v", err)), nil
+		}
+		encoded, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return textError(fmt.Sprintf("Error serializando reporte: %v", err)), nil
+		}
+		return textResult(string(encoded)), nil
+
+	default:
+		return nil, &jsonRPCError{Code: -32601, Message: fmt.Sprintf("Herramienta no implementada: %s", name)}
+	}
+}
+
+func (s *Server) resolveContext(args map[string]any) *CallToolResult {
+	profileID := strings.ToLower(strings.TrimSpace(stringArg(args, "profile")))
+	if profileID == "" {
+		profileID = "core-public"
+	}
+
+	manifest, _, err := s.store.ReadManifest()
+	if err != nil {
+		if strings.Contains(err.Error(), "parsing manifest.json") {
+			return textError(fmt.Sprintf("Error de seguridad (Fail-Closed): manifest.json corrupto o inválido: %v", err))
+		}
+		return textError("Error de seguridad (Fail-Closed): manifest.json no encontrado.")
+	}
+
+	var targetProfileFiles []string
+	foundProfile := false
+	for _, p := range manifest.Profiles {
+		if strings.ToLower(p.ID) == profileID {
+			foundProfile = true
+			targetProfileFiles = p.Files
+			break
+		}
+	}
+	if !foundProfile {
+		return textError(fmt.Sprintf("Error de seguridad (Fail-Closed): perfil '%s' no existe en manifest.json.", profileID))
+	}
+
+	profileFileSet := make(map[string]bool, len(targetProfileFiles))
+	for _, f := range targetProfileFiles {
+		profileFileSet[f] = true
+	}
+
+	isPublicProfile := strings.Contains(profileID, "public")
+	allowedFiles := make(map[string]bool)
+
+	for _, fileEntry := range manifest.Files {
+		if !profileFileSet[fileEntry.Path] {
+			continue
+		}
+		// Strict visibility invariant: public profiles NEVER receive non-public files
+		if isPublicProfile && fileEntry.Visibility != "public" {
+			continue
+		}
+		allowedFiles[fileEntry.Path] = true
+	}
+
+	if profileFileSet["MASTER-PROMPT.md"] {
+		allowedFiles["MASTER-PROMPT.md"] = true
+	}
+
+	precedenceOrder := []string{
+		"MASTER-PROMPT.md",
+		"05-GOVERNANCE.md",
+		"01-IDENTITY.md",
+		"02-DOCTRINE.md",
+		"04-OFFER.md",
+		"03-VOICE.md",
+		"07-EVIDENCE.md",
+		"06-CURRENT-STATE.md",
+	}
+
+	var sb strings.Builder
+	sb.WriteString("# CONTEXTO RESUELTO BAJO JERARQUÍA DE PRECEDENCIA (OPENPASSPORT v1.0)\n\n")
+	sb.WriteString(fmt.Sprintf("> Perfil Activo: %s\n", profileID))
+	sb.WriteString("> Fórmula de Precedencia: Titular > Gobernanza (05) > Identidad/Doctrina (01,02) > Oferta (04) > Voz (03) > Evidencia (07) > Estado (06)\n\n---\n\n")
+
+	for _, layerPath := range precedenceOrder {
+		if !allowedFiles[layerPath] {
+			continue
+		}
+		content, err := s.store.ReadFile(layerPath)
+		if err != nil {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("\n<!-- INICIO DE CAPA: %s -->\n%s\n<!-- FIN DE CAPA: %s -->\n\n---\n", layerPath, content, layerPath))
+	}
+
+	return textResult(sb.String())
+}
+
+func stringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+func textResult(text string) *CallToolResult {
+	return &CallToolResult{
+		Content: []TextContent{{Type: "text", Text: text}},
+	}
+}
+
+func textError(text string) *CallToolResult {
+	return &CallToolResult{
+		Content: []TextContent{{Type: "text", Text: text}},
+		IsError: true,
+	}
+}
