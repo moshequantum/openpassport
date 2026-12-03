@@ -4,13 +4,16 @@
   "license": "Apache-2.0",
   "pnpm": {
     "overrides": {
-      "zod": "4.6.7"
+      "zod": "4.6.7",
+      "cross-spawn": ">=7.1.0"
     }
   },
   "resolutions": {
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "cross-spawn": ">=7.1.0"
   },
   "overrides": {
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "cross-spawn": ">=7.1.0"
   }
 }
