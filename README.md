@@ -130,6 +130,8 @@ Output:
 | `build` | `[dir] [--as-of YYYY-MM-DD] [--fix-crlf]` | Normalizes content, computes SHA-256 hashes, and deterministically seals `manifest.json`. |
 | `verify` | `[dir] [--json]` | Read-only verification of cryptographic checksums and LF contract. |
 | `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages an authenticated deterministic profile bundle. |
+| `mcp` | `[--passport <dir>] [--db <file>] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote Streamable HTTP endpoint. |
+| `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |
 | `version` | — | Displays the current CLI version and standard specification. |
 
 ### Exit Codes:
