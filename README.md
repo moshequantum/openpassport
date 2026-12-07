@@ -7,7 +7,7 @@
 **The Deterministic Context & Cryptographic Integrity Engine for AI Agents**
 
 [![Release](https://img.shields.io/github/v/release/moshequantum/openpassport?color=00E5FF&label=Release&style=flat-square)](https://github.com/moshequantum/openpassport/releases)
-[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.24-7C4DFF?style=flat-square&logo=go)](https://go.dev)
+[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.26-7C4DFF?style=flat-square&logo=go)](https://go.dev)
 [![License](https://img.shields.io/badge/License-Apache--2.0-00E676?style=flat-square)](LICENSE)
 [![Verification](https://img.shields.io/badge/Integrity-SHA--256%20Deterministic-FFD600?style=flat-square)](#cryptographic-integrity-seal)
 [![MCP](https://img.shields.io/badge/MCP-Native%20Server-white?style=flat-square&logo=anthropic)](#model-context-protocol-mcp)
@@ -69,6 +69,8 @@ If an agent is prompted to "recommend a free consultation" but `04-OFFER.md` spe
 
 ## 🔒 Cryptographic Integrity Seal
 
+**What this seal proves, and what it does not.** The self-sealing manifest is a SHA-256 checksum over normalized layer content: it detects accidental corruption and any edit made after the seal, and it lets a verifier recompute the same value from the same bytes. It is integrity, not authenticity. No publisher key signs the manifest, so a party who can rewrite the layers can also recompute and replace the seal; a valid seal means "these bytes are internally consistent and unmodified since sealing", never "these bytes came from a specific originator". Treat the seal as tamper-evidence and pair it with an out-of-band trust anchor (a signed release, a published checksum, a repository you control) whenever provenance matters.
+
 OpenPassport guarantees deterministic reproducibility across all operating systems:
 1. **Pure LF Line Endings:** Text files (`.md`, `.json`, `.txt`) require strictly Unix LF (`\n`). Verification rejects CRLF (`0x0D 0x0A`) immediately in strict mode.
 2. **Deterministic Hashes:** Every layer receives a raw-byte SHA-256 checksum in `manifest.json`.
@@ -115,7 +117,7 @@ openpassport verify ./passport-src
 
 Output:
 ```
-🔒 Verificando integridad criptográfica en: ./docs/passport-context
+🔒 Verificando integridad criptográfica en: ./passport-src
 🎉 [100% PASS] Todos los archivos verificados con hashes SHA-256 e integridad LF determinista.
 ```
 
@@ -130,7 +132,7 @@ Output:
 | `build` | `[dir] [--as-of YYYY-MM-DD] [--fix-crlf]` | Normalizes content, computes SHA-256 hashes, and deterministically seals `manifest.json`. |
 | `verify` | `[dir] [--json]` | Read-only verification of cryptographic checksums and LF contract. |
 | `diff` | `[dir] [--json]` | Shows `modified`, `missing`, `crlf`, and `untracked` drift against `manifest.json`. |
-| `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages an authenticated deterministic profile bundle. |
+| `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages a deterministic profile bundle. The archive is byte-reproducible, not authenticated: it carries no publisher signature. |
 | `import` | `[dir] [--db <file>]` | Imports a passport directory into a local `passport.db` (SQLite-First). |
 | `set` | `[db] --layer <key> (--text <str> \| --file <path>) [--reason <str>] [--author <str>]` | Atomically updates a layer in SQLite, records a revision, re-indexes FTS5, and re-seals `manifestSelfHash`. |
 | `history` | `[db] [--limit <n>]` | Lists layer revision history stored in SQLite. |
@@ -138,7 +140,7 @@ Output:
 | `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document. |
 | `mcp` | `[--passport <dir>] [--db <file>] [--read-only] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote HTTPS/OAuth endpoint. |
 | `login` | `--remote <url>` | Authenticates via OAuth 2.1 + PKCE (`S256`) and stores credentials securely (`0600`). |
-| `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |
+| `update` | `[--check]` | Checks GitHub Releases for a newer release and reports whether it publishes `SHA256SUMS`. It does not download or replace the binary; installation goes through `go install`, which verifies module checksums. |
 | `version` | — | Displays the current CLI version and standard specification. |
 
 > **Global Flag:** Pass `--no-emoji` to disable emoji output for CI/CD logs.
@@ -156,17 +158,17 @@ Starting in `v1.3.0`, OpenPassport supports a **SQLite-First** lifecycle (`moder
 
 ```bash
 # 1. Import a sealed directory into passport.db
-openpassport import ./docs/passport-context --db ./passport.db
+openpassport import ./templates/open-passport-template --db ./passport.db
 
 # 2. Mutate a layer atomically (records revision, updates FTS5, re-seals manifestSelfHash)
-openpassport set ./passport.db --layer state --text "# Current State\nasOf: 2026-12-07\n" --reason "Update cutoff"
+openpassport set ./passport.db --layer state --text $'# Current State\nasOf: 2026-12-07\n' --reason "Update cutoff"
 
 # 3. Inspect revision history or rollback
 openpassport history ./passport.db --limit 10
 openpassport rollback ./passport.db --rev 1
 
 # 4. Compile into a single master document
-openpassport render ./passport.db --profile core-public --out ./PASSPORT.md
+openpassport render ./passport.db --profile full --out ./PASSPORT.md
 ```
 
 ---
@@ -186,7 +188,7 @@ OpenPassport ships with a native **Go + SQLite** MCP server built directly into 
 }
 ```
 
-> Pass `--passport ./docs/passport-context` alongside `--db` if you want to sync from a Markdown directory on startup.
+> Pass `--passport ./templates/open-passport-template` alongside `--db` if you want to sync from a Markdown directory on startup.
 
 You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
 
