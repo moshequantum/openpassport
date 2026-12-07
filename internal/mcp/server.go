@@ -76,8 +76,14 @@ type CallToolResult struct {
 
 // Server implements the OpenPassport MCP server over JSON-RPC 2.0 stdio.
 type Server struct {
-	store   store.PassportStore
-	version string
+	store    store.PassportStore
+	version  string
+	readOnly bool
+}
+
+// SetReadOnly toggles read-only mode, disabling mutation tools such as update_passport_layer.
+func (s *Server) SetReadOnly(ro bool) {
+	s.readOnly = ro
 }
 
 // NewServer creates a new MCP Server backed by the provided PassportStore.
@@ -461,10 +467,20 @@ func (s *Server) HandleRequest(req jsonRPCRequest) *jsonRPCResponse {
 		}
 
 	case "tools/list":
+		tools := canonicalTools
+		if s.readOnly {
+			filtered := make([]Tool, 0, len(canonicalTools))
+			for _, t := range canonicalTools {
+				if t.Name != "update_passport_layer" {
+					filtered = append(filtered, t)
+				}
+			}
+			tools = filtered
+		}
 		return &jsonRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": canonicalTools},
+			Result:  map[string]any{"tools": tools},
 		}
 
 	case "tools/call":
@@ -577,6 +593,9 @@ func (s *Server) callTool(name string, args map[string]any) (*CallToolResult, *j
 		return textResult(string(encoded)), nil
 
 	case "update_passport_layer":
+		if s.readOnly {
+			return textError("Error (Fail-Closed): servidor MCP en modo --read-only; mutaciones bloqueadas."), nil
+		}
 		mut, ok := s.store.(MutablePassportStore)
 		if !ok {
 			return textError("Error (Fail-Closed): el store actual es de solo lectura; usa SQLite (--db) para mutaciones transaccionales."), nil

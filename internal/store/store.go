@@ -52,6 +52,20 @@ type SQLiteStore struct {
 	passportDir string
 }
 
+func restrictPrivateFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to modify symlinked sqlite file %q", path)
+	}
+	return os.Chmod(path, 0o600)
+}
+
 // OpenSQLite opens (or creates) a SQLite database at dbPath and ensures schema exists.
 // If dbPath is ":memory:", an in-memory database is used.
 func OpenSQLite(dbPath string) (*SQLiteStore, error) {
@@ -59,9 +73,21 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		dbPath = "passport.db"
 	}
 	if dbPath != ":memory:" {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dbPath)), "file:") {
+			return nil, fmt.Errorf("SQLite URI paths (%q) are not permitted; pass a filesystem path or :memory:", dbPath)
+		}
 		if dir := filepath.Dir(dbPath); dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("creating db directory: %w", err)
+			}
+		}
+		// Pre-create with 0600 before SQLite opens so -wal/-shm sidecars inherit restrictive permissions.
+		if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			_ = f.Close()
+		}
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if err := restrictPrivateFile(p); err != nil {
+				return nil, fmt.Errorf("securing sqlite file %q: %w", p, err)
 			}
 		}
 	}
@@ -71,9 +97,29 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("opening sqlite db %q: %w", dbPath, err)
 	}
 
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("configuring sqlite pragmas: %w", err)
+	}
+	if dbPath != ":memory:" {
+		if _, err := db.Exec(`PRAGMA journal_mode = WAL;`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("enabling sqlite WAL mode: %w", err)
+		}
+	}
+
 	if err := initSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+
+	if dbPath != ":memory:" {
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if err := restrictPrivateFile(p); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("securing sqlite file %q: %w", p, err)
+			}
+		}
 	}
 
 	return &SQLiteStore{db: db}, nil

@@ -6,19 +6,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 )
 
+const maxRemoteResponseBytes = 16 << 20 // 16 MiB
+
 // RemoteBridge forwards newline-delimited JSON-RPC 2.0 messages from stdin
 // to a remote HTTP MCP endpoint and writes responses back to stdout.
 type RemoteBridge struct {
-	RemoteURL string
-	Token     string
-	Client    *http.Client
-	SessionID string
+	RemoteURL     string
+	Token         string
+	TokenProvider func() (string, error)
+	Client        *http.Client
+	SessionID     string
+}
+
+// ValidateRemoteURL enforces HTTPS for all non-loopback endpoints to protect Bearer tokens in transit.
+func ValidateRemoteURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid remote URL %q", rawURL)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return nil
+	}
+	if scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("insecure remote URL %q: plaintext http:// is forbidden for non-loopback hosts; use https://", rawURL)
+	}
+	return fmt.Errorf("unsupported URL scheme %q in %q", u.Scheme, rawURL)
 }
 
 // NewRemoteBridge constructs a RemoteBridge targeting remoteURL with an optional Bearer token.
@@ -26,7 +54,12 @@ func NewRemoteBridge(remoteURL, token string) *RemoteBridge {
 	return &RemoteBridge{
 		RemoteURL: remoteURL,
 		Token:     token,
-		Client:    &http.Client{Timeout: 30 * time.Second},
+		Client: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -38,6 +71,9 @@ func (b *RemoteBridge) ServeStdio() error {
 
 // Serve forwards JSON-RPC 2.0 lines from r to RemoteURL and writes responses to w.
 func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
+	if err := ValidateRemoteURL(b.RemoteURL); err != nil {
+		return err
+	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 
@@ -114,11 +150,28 @@ func (b *RemoteBridge) Serve(r io.Reader, w io.Writer) error {
 	return nil
 }
 
+func (b *RemoteBridge) resolveToken() (string, error) {
+	if b.Token != "" {
+		return b.Token, nil
+	}
+	if b.TokenProvider != nil {
+		return b.TokenProvider()
+	}
+	return "", nil
+}
+
 func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response, []byte, error) {
+	if err := ValidateRemoteURL(b.RemoteURL); err != nil {
+		return nil, nil, err
+	}
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+		}
+		tok, err := b.resolveToken()
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving auth token: %w", err)
 		}
 		httpReq, err := http.NewRequest(http.MethodPost, b.RemoteURL, bytes.NewBufferString(line))
 		if err != nil {
@@ -126,8 +179,8 @@ func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response,
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "application/json, text/event-stream")
-		if b.Token != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+b.Token)
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
 		}
 		if b.SessionID != "" {
 			httpReq.Header.Set("Mcp-Session-Id", b.SessionID)
@@ -138,8 +191,11 @@ func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response,
 			lastErr = err
 			continue
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRemoteResponseBytes+1))
 		_ = resp.Body.Close()
+		if len(body) > maxRemoteResponseBytes {
+			return nil, nil, fmt.Errorf("remote response exceeded %d bytes limit", maxRemoteResponseBytes)
+		}
 		if readErr != nil {
 			lastErr = readErr
 			continue

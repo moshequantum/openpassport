@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/moshequantum/openpassport/internal/mcp"
 	"github.com/moshequantum/openpassport/internal/passport"
@@ -65,6 +67,9 @@ func main() {
 	case "mcp":
 		handleMCP(rest)
 
+	case "login":
+		handleLogin(rest)
+
 	case "import", "set", "history", "rollback", "render":
 		handleSQLiteCmd(cmd, rest)
 
@@ -93,6 +98,7 @@ Comandos disponibles:
   diff [dir]       Muestra diferencias entre el directorio y manifest.json
   export [dir]     Empaqueta un perfil de seguridad (.tar.gz) determinista
   mcp [opciones]   Inicia el servidor MCP sobre stdio (SQLite, directorio o bridge --remote)
+  login --remote   Autentica vía OAuth 2.1 + PKCE contra un endpoint MCP remoto
   import [dir]     Importa un directorio a passport.db (SQLite-First)
   set [db]         Actualiza una capa en SQLite y re-sella manifestSelfHash
   history [db]     Muestra el historial de revisiones en SQLite
@@ -359,22 +365,71 @@ func handleUpdate(args []string) {
 	}
 }
 
+func handleLogin(args []string) {
+	fs := flag.NewFlagSet("login", flag.ContinueOnError)
+	remoteURL := fs.String("remote", "https://mcp.multiversa.group/mcp", "URL remota HTTPS del servidor MCP")
+	credPath := fs.String("credentials", "", "Ruta opcional al archivo de credenciales (por defecto ~/.openpassport/credentials.json)")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	if err := mcp.ValidateRemoteURL(*remoteURL); err != nil {
+		fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", err.Error()))
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cred, err := mcp.LoginOAuth(ctx, *remoteURL, *credPath, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", fmt.Sprintf("Error en autenticación OAuth 2.1: %v", err)))
+		os.Exit(1)
+	}
+	fmt.Println(formatMsg("✅", fmt.Sprintf("Sesión OAuth 2.1 guardada para %s (client_id=%s)", cred.RemoteURL, cred.ClientID)))
+}
+
 func handleMCP(args []string) {
+	posDir, flagArgs := splitPositionalTarget(args, "")
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	passportDir := fs.String("passport", "", "Directorio del pasaporte OpenPassport a sincronizar/leer")
 	dbPath := fs.String("db", "", "Ruta a la base de datos SQLite local (ej. passport.db)")
-	remoteURL := fs.String("remote", "", "URL remota HTTP MCP para modo bridge stdio-to-HTTP")
+	remoteURL := fs.String("remote", "", "URL remota HTTPS MCP para modo bridge stdio-to-HTTP")
 	token := fs.String("token", "", "Token Bearer opcional para el modo --remote")
-	if err := fs.Parse(args); err != nil {
+	credPath := fs.String("credentials", "", "Ruta opcional al archivo de credenciales OAuth")
+	readOnly := fs.Bool("read-only", false, "Modo solo lectura (oculta y bloquea update_passport_layer)")
+	if err := fs.Parse(flagArgs); err != nil {
+		os.Exit(2)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Error: argumentos inesperados en mcp: %v\n", fs.Args())
 		os.Exit(2)
 	}
 
 	if *remoteURL != "" {
+		if *readOnly {
+			fmt.Fprintln(os.Stderr, "Error: --read-only no está soportado junto con --remote (el bridge no filtra mutaciones remotas).")
+			os.Exit(2)
+		}
+		if err := mcp.ValidateRemoteURL(*remoteURL); err != nil {
+			fmt.Fprintf(os.Stderr, "Error de seguridad en --remote: %v\n", err)
+			os.Exit(2)
+		}
 		tok := *token
 		if tok == "" {
 			tok = os.Getenv("OPENPASSPORT_MCP_TOKEN")
 		}
 		bridge := mcp.NewRemoteBridge(*remoteURL, tok)
+		if tok == "" {
+			rURL := *remoteURL
+			cPath := *credPath
+			bridge.TokenProvider = func() (string, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				resolved, err := mcp.LoadOrRefreshToken(ctx, cPath, rURL)
+				if errors.Is(err, mcp.ErrNoCredentials) {
+					return "", nil
+				}
+				return resolved, err
+			}
+		}
 		if err := bridge.ServeStdio(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error en bridge MCP remoto: %v\n", err)
 			os.Exit(1)
@@ -383,13 +438,11 @@ func handleMCP(args []string) {
 	}
 
 	dir := *passportDir
+	if dir == "" && posDir != "" {
+		dir = posDir
+	}
 	if dir == "" && *dbPath == "" {
-		// Allow positional dir if provided, otherwise default to current directory.
-		if fs.NArg() > 0 {
-			dir = fs.Arg(0)
-		} else {
-			dir = "."
-		}
+		dir = "."
 	}
 
 	var st store.PassportStore
@@ -434,6 +487,9 @@ func handleMCP(args []string) {
 	}()
 
 	srv := mcp.NewServerWithVersion(st, Version)
+	if *readOnly {
+		srv.SetReadOnly(true)
+	}
 	if err = srv.ServeStdio(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error en servidor MCP: %v\n", err)
 		os.Exit(1)
