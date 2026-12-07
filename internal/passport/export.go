@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -45,11 +46,20 @@ func ExportProfile(dir, profileID, outFile string) error {
 		return fmt.Errorf("perfil %q no encontrado en manifest.json", profileID)
 	}
 
+	visibilityMap := make(map[string]string, len(m.Files))
+	for _, f := range m.Files {
+		visibilityMap[f.Path] = f.Visibility
+	}
+	isPublicProfile := strings.Contains(strings.ToLower(profileID), "public")
+
 	// Build set of files to include, starting with bootstrap
 	allowedMap := make(map[string]bool)
 	allowedMap["manifest.json"] = true
 	allowedMap["MASTER-PROMPT.md"] = true
 	for _, f := range matchedProfile.Files {
+		if isPublicProfile && visibilityMap[f] != "public" {
+			return fmt.Errorf("security violation (fail-closed): public profile %q references non-public file %q", profileID, f)
+		}
 		allowedMap[f] = true
 	}
 

@@ -136,7 +136,8 @@ Output:
 | `history` | `[db] [--limit <n>]` | Lists layer revision history stored in SQLite. |
 | `rollback` | `[db] --rev <id> [--author <str>]` | Restores a layer to a prior revision and re-seals `manifest.json`. |
 | `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document. |
-| `mcp` | `[--passport <dir>] [--db <file>] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote Streamable HTTP endpoint. |
+| `mcp` | `[--passport <dir>] [--db <file>] [--read-only] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote HTTPS/OAuth endpoint. |
+| `login` | `--remote <url>` | Authenticates via OAuth 2.1 + PKCE (`S256`) and stores credentials securely (`0600`). |
 | `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |
 | `version` | — | Displays the current CLI version and standard specification. |
 
@@ -187,14 +188,18 @@ OpenPassport ships with a native **Go + SQLite** MCP server built directly into 
 
 > Pass `--passport ./docs/passport-context` alongside `--db` if you want to sync from a Markdown directory on startup.
 
-You can also bridge a local stdio client to a remote Streamable HTTP endpoint (such as MultiversaOS Cloud Runtime):
+You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
+
+```bash
+openpassport login --remote https://mcp.multiversa.group/mcp
+```
 
 ```json
 {
   "mcpServers": {
     "openpassport-cloud": {
       "command": "openpassport",
-      "args": ["mcp", "--remote", "https://mcp.multiversa.group/mcp", "--token", "YOUR_TOKEN"]
+      "args": ["mcp", "--remote", "https://mcp.multiversa.group/mcp"]
     }
   }
 }
@@ -213,10 +218,10 @@ You can also bridge a local stdio client to a remote Streamable HTTP endpoint (s
 
 ---
 
-## 🧩 Architecture & Cross-Language Parity
+## 🧩 Architecture & Verification
 
-* **Go Engine (`cmd/openpassport`, `internal/passport`, `internal/store`, `internal/mcp`, `pkg/verify`):** Single-binary CLI, pure-Go SQLite + FTS5 store (`modernc.org/sqlite`), and native JSON-RPC 2.0 MCP server + HTTP/SSE remote bridge.
-* **TypeScript Packages (`packages/passport-core`, `packages/mcp-passport`):** Zero-dependency core verifier/builder and Node MCP server validated against the same cross-language golden vectors in [`testdata/vectors/`](testdata/vectors/manifest.json).
+* **Pure-Go Engine (`cmd/openpassport`, `internal/passport`, `internal/store`, `internal/mcp`, `pkg/verify`):** Single-binary CLI, pure-Go SQLite + FTS5 store (`modernc.org/sqlite`, zero CGO, zero Node.js), and native JSON-RPC 2.0 MCP server + OAuth 2.1 / HTTPS remote bridge.
+* **Golden Cryptographic Vectors ([`testdata/vectors/`](testdata/vectors/manifest.json)):** Canonical SHA-256 and LF normalization test suite for verifying any external client or verifier implementation.
 
 ---
 

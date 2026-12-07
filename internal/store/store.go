@@ -71,9 +71,24 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("opening sqlite db %q: %w", dbPath, err)
 	}
 
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("configuring sqlite pragmas: %w", err)
+	}
+	if dbPath != ":memory:" {
+		if _, err := db.Exec(`PRAGMA journal_mode = WAL;`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("enabling sqlite WAL mode: %w", err)
+		}
+	}
+
 	if err := initSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+
+	if dbPath != ":memory:" {
+		_ = os.Chmod(dbPath, 0o600)
 	}
 
 	return &SQLiteStore{db: db}, nil

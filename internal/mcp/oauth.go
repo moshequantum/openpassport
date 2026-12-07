@@ -1,0 +1,435 @@
+package mcp
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// ProtectedResourceMetadata follows RFC 9728 /.well-known/oauth-protected-resource.
+type ProtectedResourceMetadata struct {
+	Resource             string   `json:"resource"`
+	AuthorizationServers []string `json:"authorization_servers"`
+}
+
+// AuthServerMetadata follows RFC 8414 /.well-known/oauth-authorization-server.
+type AuthServerMetadata struct {
+	Issuer                string `json:"issuer"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
+	RegistrationEndpoint  string `json:"registration_endpoint"`
+}
+
+// OAuthCredential stores a tenant's OAuth 2.1 tokens for a remote MCP endpoint.
+type OAuthCredential struct {
+	RemoteURL     string `json:"remote_url"`
+	ClientID      string `json:"client_id"`
+	TokenEndpoint string `json:"token_endpoint"`
+	AccessToken   string `json:"access_token"`
+	RefreshToken  string `json:"refresh_token,omitempty"`
+	ExpiresAt     int64  `json:"expires_at"`
+}
+
+// DefaultCredentialsPath returns ~/.openpassport/credentials.json.
+func DefaultCredentialsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	return filepath.Join(home, ".openpassport", "credentials.json"), nil
+}
+
+// GeneratePKCE produces a cryptographically random verifier, S256 challenge, and state token.
+func GeneratePKCE() (verifier, challenge, state string, err error) {
+	vBytes := make([]byte, 32)
+	if _, err = rand.Read(vBytes); err != nil {
+		return "", "", "", fmt.Errorf("generating PKCE verifier: %w", err)
+	}
+	verifier = base64.RawURLEncoding.EncodeToString(vBytes)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+
+	sBytes := make([]byte, 16)
+	if _, err = rand.Read(sBytes); err != nil {
+		return "", "", "", fmt.Errorf("generating OAuth state: %w", err)
+	}
+	state = hex.EncodeToString(sBytes)
+	return verifier, challenge, state, nil
+}
+
+func newHardenedOAuthClient() *http.Client {
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// DiscoverOAuthMetadata resolves authorization server endpoints for remoteURL.
+func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL string) (*AuthServerMetadata, error) {
+	if err := ValidateRemoteURL(remoteURL); err != nil {
+		return nil, err
+	}
+	if client == nil {
+		client = newHardenedOAuthClient()
+	}
+	u, err := url.Parse(remoteURL)
+	if err != nil {
+		return nil, err
+	}
+	origin := u.Scheme + "://" + u.Host
+
+	// 1. Try RFC 9728 Protected Resource Metadata
+	authOrigin := origin
+	prmURL := origin + "/.well-known/oauth-protected-resource"
+	if req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, prmURL, nil); rErr == nil {
+		if resp, dErr := client.Do(req); dErr == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var prm ProtectedResourceMetadata
+				if json.Unmarshal(body, &prm) == nil && len(prm.AuthorizationServers) > 0 {
+					authOrigin = strings.TrimRight(prm.AuthorizationServers[0], "/")
+				}
+			}
+		}
+	}
+
+	if err := ValidateRemoteURL(authOrigin); err != nil {
+		return nil, fmt.Errorf("unsafe authorization server %q: %w", authOrigin, err)
+	}
+
+	// 2. Fetch RFC 8414 Authorization Server Metadata
+	asmURL := authOrigin + "/.well-known/oauth-authorization-server"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asmURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetching %s: %w", asmURL, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", asmURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("authorization server metadata HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var meta AuthServerMetadata
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return nil, fmt.Errorf("parsing authorization server metadata: %w", err)
+	}
+	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" || meta.RegistrationEndpoint == "" {
+		return nil, errors.New("authorization server metadata missing required endpoints")
+	}
+	for _, ep := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
+		if err := ValidateRemoteURL(ep); err != nil {
+			return nil, fmt.Errorf("unsafe OAuth endpoint %q: %w", ep, err)
+		}
+	}
+	return &meta, nil
+}
+
+// RegisterDynamicClient registers an ephemeral public PKCE client via RFC 7591.
+func RegisterDynamicClient(ctx context.Context, client *http.Client, regEndpoint, redirectURI string) (string, error) {
+	if err := ValidateRemoteURL(regEndpoint); err != nil {
+		return "", err
+	}
+	if client == nil {
+		client = newHardenedOAuthClient()
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"client_name":                "openpassport-cli",
+		"redirect_uris":              []string{redirectURI},
+		"token_endpoint_auth_method": "none",
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, regEndpoint, strings.NewReader(string(payload)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("dynamic client registration failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("client registration HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.ClientID == "" {
+		return "", fmt.Errorf("invalid client registration response")
+	}
+	return out.ClientID, nil
+}
+
+// LoginOAuth runs the full OAuth 2.1 + PKCE (S256) flow against remoteURL and persists credentials.
+func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser func(string) error) (*OAuthCredential, error) {
+	client := newHardenedOAuthClient()
+	meta, err := DiscoverOAuthMetadata(ctx, client, remoteURL)
+	if err != nil {
+		return nil, err
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("starting local OAuth callback listener: %w", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	redirectURI := fmt.Sprintf("http://%s/callback", ln.Addr().String())
+	clientID, err := RegisterDynamicClient(ctx, client, meta.RegistrationEndpoint, redirectURI)
+	if err != nil {
+		return nil, err
+	}
+
+	verifier, challenge, state, err := GeneratePKCE()
+	if err != nil {
+		return nil, err
+	}
+
+	type cbResult struct {
+		code string
+		err  error
+	}
+	resCh := make(chan cbResult, 1)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if oauthErr := q.Get("error"); oauthErr != "" {
+			http.Error(w, "Authentication failed: "+oauthErr, http.StatusBadRequest)
+			resCh <- cbResult{err: fmt.Errorf("OAuth error: %s (%s)", oauthErr, q.Get("error_description"))}
+			return
+		}
+		gotState := q.Get("state")
+		if len(gotState) != len(state) || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
+			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
+			resCh <- cbResult{err: errors.New("OAuth state mismatch (CSRF protection)")}
+			return
+		}
+		code := q.Get("code")
+		if code == "" {
+			http.Error(w, "Missing authorization code", http.StatusBadRequest)
+			resCh <- cbResult{err: errors.New("missing authorization code in callback")}
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html><body><h2>OpenPassport authenticated.</h2><p>You can close this window and return to your terminal.</p></body></html>")
+		resCh <- cbResult{code: code}
+	})
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	authURL, err := url.Parse(meta.AuthorizationEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	q := authURL.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	q.Set("state", state)
+	q.Set("scope", "mcp:read mcp:tools")
+	authURL.RawQuery = q.Encode()
+
+	fmt.Fprintf(os.Stderr, "[openpassport] Open this URL to authenticate:\n%s\n", authURL.String())
+	if openBrowser != nil {
+		_ = openBrowser(authURL.String())
+	} else {
+		_ = openSystemBrowser(authURL.String())
+	}
+
+	var code string
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-resCh:
+		if res.err != nil {
+			return nil, res.err
+		}
+		code = res.code
+	}
+
+	cred, err := exchangeOAuthToken(ctx, client, meta.TokenEndpoint, remoteURL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {clientID},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}, clientID)
+	if err != nil {
+		return nil, err
+	}
+
+	if credPath == "" {
+		credPath, err = DefaultCredentialsPath()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := SaveCredential(credPath, cred); err != nil {
+		return nil, err
+	}
+	return cred, nil
+}
+
+func exchangeOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint, remoteURL string, form url.Values, clientID string) (*OAuthCredential, error) {
+	if err := ValidateRemoteURL(tokenEndpoint); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("token exchange failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var tok struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil || tok.AccessToken == "" {
+		return nil, errors.New("invalid token response")
+	}
+	ttl := tok.ExpiresIn
+	if ttl <= 0 {
+		ttl = 3600
+	}
+	return &OAuthCredential{
+		RemoteURL:     strings.TrimRight(remoteURL, "/"),
+		ClientID:      clientID,
+		TokenEndpoint: tokenEndpoint,
+		AccessToken:   tok.AccessToken,
+		RefreshToken:  tok.RefreshToken,
+		ExpiresAt:     time.Now().Unix() + ttl,
+	}, nil
+}
+
+// SaveCredential persists OAuthCredential with strict 0600 permissions.
+func SaveCredential(credPath string, cred *OAuthCredential) error {
+	dir := filepath.Dir(credPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating credentials dir: %w", err)
+	}
+	storeMap := map[string]OAuthCredential{}
+	if raw, err := os.ReadFile(credPath); err == nil {
+		_ = json.Unmarshal(raw, &storeMap)
+	}
+	storeMap[strings.TrimRight(cred.RemoteURL, "/")] = *cred
+	encoded, err := json.MarshalIndent(storeMap, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(credPath, encoded, 0o600); err != nil {
+		return fmt.Errorf("writing credentials: %w", err)
+	}
+	_ = os.Chmod(credPath, 0o600)
+	return nil
+}
+
+// LoadOrRefreshToken returns a valid Bearer access token for remoteURL, refreshing if needed.
+func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string, error) {
+	if credPath == "" {
+		var err error
+		credPath, err = DefaultCredentialsPath()
+		if err != nil {
+			return "", err
+		}
+	}
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		return "", fmt.Errorf("no OAuth credentials found at %s (run 'openpassport login --remote %s' or pass --token)", credPath, remoteURL)
+	}
+	storeMap := map[string]OAuthCredential{}
+	if err := json.Unmarshal(raw, &storeMap); err != nil {
+		return "", fmt.Errorf("parsing credentials: %w", err)
+	}
+	key := strings.TrimRight(remoteURL, "/")
+	cred, ok := storeMap[key]
+	if !ok {
+		return "", fmt.Errorf("no OAuth credentials for %s (run 'openpassport login --remote %s')", remoteURL, remoteURL)
+	}
+	if time.Now().Unix() < cred.ExpiresAt-60 {
+		return cred.AccessToken, nil
+	}
+	if cred.RefreshToken == "" || cred.TokenEndpoint == "" {
+		return "", fmt.Errorf("OAuth access token expired and no refresh_token available (re-run 'openpassport login --remote %s')", remoteURL)
+	}
+	refreshed, err := exchangeOAuthToken(ctx, newHardenedOAuthClient(), cred.TokenEndpoint, cred.RemoteURL, url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {cred.ClientID},
+		"refresh_token": {cred.RefreshToken},
+	}, cred.ClientID)
+	if err != nil {
+		return "", fmt.Errorf("refreshing OAuth token: %w", err)
+	}
+	if refreshed.RefreshToken == "" {
+		refreshed.RefreshToken = cred.RefreshToken
+	}
+	_ = SaveCredential(credPath, refreshed)
+	return refreshed.AccessToken, nil
+}
+
+func openSystemBrowser(targetURL string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
+	case "darwin":
+		cmd = exec.Command("open", targetURL)
+	default:
+		cmd = exec.Command("xdg-open", targetURL)
+	}
+	return cmd.Start()
+}

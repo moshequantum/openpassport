@@ -5,27 +5,18 @@ Thank you for contributing to OpenPassport! We welcome pull requests, bug report
 ## Development Workflow
 
 ### Prerequisites
-- **Go**: 1.22+ (tested on Go 1.27)
-- **Node.js**: 20+
-- **pnpm**: 9+ (or 11+)
+- **Go**: 1.24+ (tested on Go 1.27, pure-Go SQLite via `modernc.org/sqlite`, zero CGO required)
 
 ### Building and Testing
 
-1. **Go CLI & Core:**
+1. **Go CLI, Store, MCP & Verifier:**
    ```bash
+   go vet ./...
    go test -race ./...
-   go build ./...
+   go build ./cmd/openpassport
    ```
 
-2. **TypeScript Packages:**
-   ```bash
-   pnpm install
-   pnpm -r build
-   pnpm -r test
-   pnpm audit --prod
-   ```
-
-3. **Verifying Canonical Templates:**
+2. **Verifying Canonical Templates:**
    ```bash
    go run ./cmd/openpassport verify templates/open-passport-template
    ```

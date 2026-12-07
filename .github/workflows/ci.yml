@@ -27,16 +27,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.1.1
-
       - name: Go Vet
         run: go vet ./...
 
@@ -47,18 +37,6 @@ jobs:
       - name: Go Test (Windows)
         if: runner.os == 'Windows'
         run: go test -v ./...
-
-      - name: Install Node Dependencies
-        run: pnpm install
-
-      - name: Audit Node Production Dependencies
-        run: pnpm audit --prod
-
-      - name: Build TypeScript Packages
-        run: pnpm -r build
-
-      - name: Test TypeScript Packages
-        run: pnpm -r test
 
       - name: Verify Golden Template
         run: go run ./cmd/openpassport verify templates/open-passport-template
