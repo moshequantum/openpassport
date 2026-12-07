@@ -64,6 +64,13 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 				return nil, fmt.Errorf("creating db directory: %w", err)
 			}
 		}
+		// Pre-create with 0600 before SQLite opens so -wal/-shm sidecars inherit restrictive permissions.
+		if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			_ = f.Close()
+		}
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			_ = os.Chmod(p, 0o600)
+		}
 	}
 
 	db, err := sql.Open("sqlite", dbPath)
@@ -88,7 +95,9 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 
 	if dbPath != ":memory:" {
-		_ = os.Chmod(dbPath, 0o600)
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			_ = os.Chmod(p, 0o600)
+		}
 	}
 
 	return &SQLiteStore{db: db}, nil

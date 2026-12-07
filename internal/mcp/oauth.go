@@ -22,6 +22,9 @@ import (
 	"time"
 )
 
+// ErrNoCredentials indicates no saved OAuth credentials exist for the target remote.
+var ErrNoCredentials = errors.New("no oauth credentials found")
+
 // ProtectedResourceMetadata follows RFC 9728 /.well-known/oauth-protected-resource.
 type ProtectedResourceMetadata struct {
 	Resource             string   `json:"resource"`
@@ -97,18 +100,31 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 	}
 	origin := u.Scheme + "://" + u.Host
 
-	// 1. Try RFC 9728 Protected Resource Metadata
+	// 1. Try RFC 9728 Protected Resource Metadata (path-scoped first, then origin root)
+	var prmCandidates []string
+	trimmedPath := strings.TrimRight(u.Path, "/")
+	if trimmedPath != "" {
+		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+trimmedPath)
+	}
+	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
+
 	authOrigin := origin
-	prmURL := origin + "/.well-known/oauth-protected-resource"
-	if req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, prmURL, nil); rErr == nil {
-		if resp, dErr := client.Do(req); dErr == nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var prm ProtectedResourceMetadata
-				if json.Unmarshal(body, &prm) == nil && len(prm.AuthorizationServers) > 0 {
-					authOrigin = strings.TrimRight(prm.AuthorizationServers[0], "/")
-				}
+	for _, prmURL := range prmCandidates {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, prmURL, nil)
+		if rErr != nil {
+			continue
+		}
+		resp, dErr := client.Do(req)
+		if dErr != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var prm ProtectedResourceMetadata
+			if json.Unmarshal(body, &prm) == nil && len(prm.AuthorizationServers) > 0 {
+				authOrigin = strings.TrimRight(prm.AuthorizationServers[0], "/")
+				break
 			}
 		}
 	}
@@ -139,6 +155,9 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 	var meta AuthServerMetadata
 	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, fmt.Errorf("parsing authorization server metadata: %w", err)
+	}
+	if meta.Issuer != "" && strings.TrimRight(meta.Issuer, "/") != authOrigin {
+		return nil, fmt.Errorf("authorization server issuer mismatch: expected %q, got %q", authOrigin, meta.Issuer)
 	}
 	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" || meta.RegistrationEndpoint == "" {
 		return nil, errors.New("authorization server metadata missing required endpoints")
@@ -270,6 +289,7 @@ func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser fun
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", state)
 	q.Set("scope", "mcp:read mcp:tools")
+	q.Set("resource", remoteURL)
 	authURL.RawQuery = q.Encode()
 
 	fmt.Fprintf(os.Stderr, "[openpassport] Open this URL to authenticate:\n%s\n", authURL.String())
@@ -296,6 +316,7 @@ func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser fun
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {verifier},
+		"resource":      {remoteURL},
 	}, clientID)
 	if err != nil {
 		return nil, err
@@ -347,7 +368,7 @@ func exchangeOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint,
 		ttl = 3600
 	}
 	return &OAuthCredential{
-		RemoteURL:     strings.TrimRight(remoteURL, "/"),
+		RemoteURL:     remoteURL,
 		ClientID:      clientID,
 		TokenEndpoint: tokenEndpoint,
 		AccessToken:   tok.AccessToken,
@@ -356,24 +377,56 @@ func exchangeOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint,
 	}, nil
 }
 
-// SaveCredential persists OAuthCredential with strict 0600 permissions.
+// SaveCredential atomically persists OAuthCredential with strict 0600 permissions.
 func SaveCredential(credPath string, cred *OAuthCredential) error {
 	dir := filepath.Dir(credPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating credentials dir: %w", err)
 	}
 	storeMap := map[string]OAuthCredential{}
-	if raw, err := os.ReadFile(credPath); err == nil {
-		_ = json.Unmarshal(raw, &storeMap)
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("reading existing credentials %s: %w", credPath, err)
+		}
+	} else if len(strings.TrimSpace(string(raw))) > 0 {
+		if uErr := json.Unmarshal(raw, &storeMap); uErr != nil {
+			return fmt.Errorf("existing credentials file %s is corrupt: %w", credPath, uErr)
+		}
 	}
-	storeMap[strings.TrimRight(cred.RemoteURL, "/")] = *cred
+
+	storeMap[cred.RemoteURL] = *cred
 	encoded, err := json.MarshalIndent(storeMap, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(credPath, encoded, 0o600); err != nil {
-		return fmt.Errorf("writing credentials: %w", err)
+
+	tmp, err := os.CreateTemp(dir, ".credentials-*.tmp")
+	if err != nil {
+		return fmt.Errorf("creating temp credentials file: %w", err)
 	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("setting temp credentials permissions: %w", err)
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing temp credentials: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing temp credentials: %w", err)
+	}
+	if err := os.Rename(tmpPath, credPath); err != nil {
+		return fmt.Errorf("replacing credentials file: %w", err)
+	}
+	cleanup = false
 	_ = os.Chmod(credPath, 0o600)
 	return nil
 }
@@ -389,27 +442,37 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 	}
 	raw, err := os.ReadFile(credPath)
 	if err != nil {
-		return "", fmt.Errorf("no OAuth credentials found at %s (run 'openpassport login --remote %s' or pass --token)", credPath, remoteURL)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w at %s", ErrNoCredentials, credPath)
+		}
+		return "", fmt.Errorf("reading credentials %s: %w", credPath, err)
 	}
 	storeMap := map[string]OAuthCredential{}
 	if err := json.Unmarshal(raw, &storeMap); err != nil {
 		return "", fmt.Errorf("parsing credentials: %w", err)
 	}
-	key := strings.TrimRight(remoteURL, "/")
-	cred, ok := storeMap[key]
+	cred, ok := storeMap[remoteURL]
 	if !ok {
-		return "", fmt.Errorf("no OAuth credentials for %s (run 'openpassport login --remote %s')", remoteURL, remoteURL)
+		return "", fmt.Errorf("%w for %s", ErrNoCredentials, remoteURL)
 	}
-	if time.Now().Unix() < cred.ExpiresAt-60 {
-		return cred.AccessToken, nil
-	}
-	if cred.RefreshToken == "" || cred.TokenEndpoint == "" {
+
+	now := time.Now().Unix()
+	if cred.RefreshToken == "" {
+		if now < cred.ExpiresAt {
+			return cred.AccessToken, nil
+		}
 		return "", fmt.Errorf("OAuth access token expired and no refresh_token available (re-run 'openpassport login --remote %s')", remoteURL)
 	}
+
+	if now < cred.ExpiresAt-60 {
+		return cred.AccessToken, nil
+	}
+
 	refreshed, err := exchangeOAuthToken(ctx, newHardenedOAuthClient(), cred.TokenEndpoint, cred.RemoteURL, url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {cred.ClientID},
 		"refresh_token": {cred.RefreshToken},
+		"resource":      {cred.RemoteURL},
 	}, cred.ClientID)
 	if err != nil {
 		return "", fmt.Errorf("refreshing OAuth token: %w", err)
@@ -417,7 +480,9 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = cred.RefreshToken
 	}
-	_ = SaveCredential(credPath, refreshed)
+	if err := SaveCredential(credPath, refreshed); err != nil {
+		return "", fmt.Errorf("persisting rotated OAuth token: %w", err)
+	}
 	return refreshed.AccessToken, nil
 }
 

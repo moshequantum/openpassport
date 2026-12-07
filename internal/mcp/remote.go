@@ -191,11 +191,14 @@ func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response,
 			lastErr = err
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRemoteResponseBytes))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRemoteResponseBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
 			continue
+		}
+		if len(body) > maxRemoteResponseBytes {
+			return nil, nil, fmt.Errorf("remote response exceeded %d bytes limit", maxRemoteResponseBytes)
 		}
 		if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
 			lastErr = fmt.Errorf("remote HTTP %d", resp.StatusCode)

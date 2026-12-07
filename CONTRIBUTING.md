@@ -5,7 +5,7 @@ Thank you for contributing to OpenPassport! We welcome pull requests, bug report
 ## Development Workflow
 
 ### Prerequisites
-- **Go**: 1.24+ (tested on Go 1.27, pure-Go SQLite via `modernc.org/sqlite`, zero CGO required)
+- **Go**: 1.26+ (tested on Go 1.27, pure-Go SQLite via `modernc.org/sqlite`, zero CGO required)
 
 ### Building and Testing
 

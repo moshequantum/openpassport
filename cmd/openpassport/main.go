@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -391,12 +392,17 @@ func handleMCP(args []string) {
 	dbPath := fs.String("db", "", "Ruta a la base de datos SQLite local (ej. passport.db)")
 	remoteURL := fs.String("remote", "", "URL remota HTTPS MCP para modo bridge stdio-to-HTTP")
 	token := fs.String("token", "", "Token Bearer opcional para el modo --remote")
+	credPath := fs.String("credentials", "", "Ruta opcional al archivo de credenciales OAuth")
 	readOnly := fs.Bool("read-only", false, "Modo solo lectura (oculta y bloquea update_passport_layer)")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
 
 	if *remoteURL != "" {
+		if *readOnly {
+			fmt.Fprintln(os.Stderr, "Error: --read-only no está soportado junto con --remote (el bridge no filtra mutaciones remotas).")
+			os.Exit(2)
+		}
 		if err := mcp.ValidateRemoteURL(*remoteURL); err != nil {
 			fmt.Fprintf(os.Stderr, "Error de seguridad en --remote: %v\n", err)
 			os.Exit(2)
@@ -408,10 +414,15 @@ func handleMCP(args []string) {
 		bridge := mcp.NewRemoteBridge(*remoteURL, tok)
 		if tok == "" {
 			rURL := *remoteURL
+			cPath := *credPath
 			bridge.TokenProvider = func() (string, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				return mcp.LoadOrRefreshToken(ctx, "", rURL)
+				resolved, err := mcp.LoadOrRefreshToken(ctx, cPath, rURL)
+				if errors.Is(err, mcp.ErrNoCredentials) {
+					return "", nil
+				}
+				return resolved, err
 			}
 		}
 		if err := bridge.ServeStdio(); err != nil {
