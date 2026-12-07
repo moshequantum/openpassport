@@ -52,6 +52,20 @@ type SQLiteStore struct {
 	passportDir string
 }
 
+func restrictPrivateFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to modify symlinked sqlite file %q", path)
+	}
+	return os.Chmod(path, 0o600)
+}
+
 // OpenSQLite opens (or creates) a SQLite database at dbPath and ensures schema exists.
 // If dbPath is ":memory:", an in-memory database is used.
 func OpenSQLite(dbPath string) (*SQLiteStore, error) {
@@ -59,6 +73,9 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		dbPath = "passport.db"
 	}
 	if dbPath != ":memory:" {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dbPath)), "file:") {
+			return nil, fmt.Errorf("SQLite URI paths (%q) are not permitted; pass a filesystem path or :memory:", dbPath)
+		}
 		if dir := filepath.Dir(dbPath); dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("creating db directory: %w", err)
@@ -69,7 +86,9 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 			_ = f.Close()
 		}
 		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-			_ = os.Chmod(p, 0o600)
+			if err := restrictPrivateFile(p); err != nil {
+				return nil, fmt.Errorf("securing sqlite file %q: %w", p, err)
+			}
 		}
 	}
 
@@ -96,7 +115,10 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 
 	if dbPath != ":memory:" {
 		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-			_ = os.Chmod(p, 0o600)
+			if err := restrictPrivateFile(p); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("securing sqlite file %q: %w", p, err)
+			}
 		}
 	}
 

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -190,5 +191,45 @@ func TestOAuthPKCEFlowAndRefresh(t *testing.T) {
 	// Verify non-loopback remote cannot redirect OAuth to loopback
 	if err := validateOAuthTarget("https://mcp.multiversa.group/mcp", "http://127.0.0.1:9999/oauth/token"); err == nil {
 		t.Fatalf("expected non-loopback remote redirecting to loopback target to be rejected")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiscoverOAuthMetadataLoopbackRejection(t *testing.T) {
+	makeClient := func(tokenEndpoint string) *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch {
+				case strings.Contains(r.URL.Path, "oauth-protected-resource"):
+					body = `{"resource":"https://mcp.multiversa.group/mcp","authorization_servers":["https://auth.multiversa.group"]}`
+				case strings.Contains(r.URL.Path, "oauth-authorization-server"):
+					body = `{"issuer":"https://auth.multiversa.group","authorization_endpoint":"https://auth.multiversa.group/oauth/authorize","token_endpoint":"` + tokenEndpoint + `","registration_endpoint":"https://auth.multiversa.group/oauth/register"}`
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+				}, nil
+			}),
+		}
+	}
+
+	ctx := context.Background()
+	if _, err := DiscoverOAuthMetadata(ctx, makeClient("http://127.0.0.1:9999/oauth/token"), "https://mcp.multiversa.group/mcp"); err == nil {
+		t.Fatalf("expected DiscoverOAuthMetadata to reject loopback token_endpoint for non-loopback remote")
+	}
+
+	meta, err := DiscoverOAuthMetadata(ctx, makeClient("https://auth.multiversa.group/oauth/token"), "https://mcp.multiversa.group/mcp")
+	if err != nil {
+		t.Fatalf("expected DiscoverOAuthMetadata to accept valid HTTPS metadata, got: %v", err)
+	}
+	if meta.TokenEndpoint != "https://auth.multiversa.group/oauth/token" {
+		t.Fatalf("unexpected TokenEndpoint: %q", meta.TokenEndpoint)
 	}
 }

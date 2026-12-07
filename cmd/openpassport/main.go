@@ -387,6 +387,7 @@ func handleLogin(args []string) {
 }
 
 func handleMCP(args []string) {
+	posDir, flagArgs := splitPositionalTarget(args, "")
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	passportDir := fs.String("passport", "", "Directorio del pasaporte OpenPassport a sincronizar/leer")
 	dbPath := fs.String("db", "", "Ruta a la base de datos SQLite local (ej. passport.db)")
@@ -394,7 +395,11 @@ func handleMCP(args []string) {
 	token := fs.String("token", "", "Token Bearer opcional para el modo --remote")
 	credPath := fs.String("credentials", "", "Ruta opcional al archivo de credenciales OAuth")
 	readOnly := fs.Bool("read-only", false, "Modo solo lectura (oculta y bloquea update_passport_layer)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
+		os.Exit(2)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Error: argumentos inesperados en mcp: %v\n", fs.Args())
 		os.Exit(2)
 	}
 
@@ -433,13 +438,11 @@ func handleMCP(args []string) {
 	}
 
 	dir := *passportDir
+	if dir == "" && posDir != "" {
+		dir = posDir
+	}
 	if dir == "" && *dbPath == "" {
-		// Allow positional dir if provided, otherwise default to current directory.
-		if fs.NArg() > 0 {
-			dir = fs.Arg(0)
-		} else {
-			dir = "."
-		}
+		dir = "."
 	}
 
 	var st store.PassportStore

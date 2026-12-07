@@ -131,9 +131,13 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 
 	// 1. Try RFC 9728 Protected Resource Metadata (path-scoped first, then origin root)
 	var prmCandidates []string
-	trimmedPath := strings.TrimRight(u.Path, "/")
-	if trimmedPath != "" {
-		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+trimmedPath)
+	escapedPath := u.EscapedPath()
+	resourceSuffix := escapedPath
+	if u.RawQuery != "" {
+		resourceSuffix += "?" + u.RawQuery
+	}
+	if resourceSuffix != "" && resourceSuffix != "/" {
+		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+resourceSuffix)
 	}
 	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
 
@@ -152,10 +156,10 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 		if resp.StatusCode == http.StatusOK {
 			var prm ProtectedResourceMetadata
 			if json.Unmarshal(body, &prm) == nil && len(prm.AuthorizationServers) > 0 {
-				if prm.Resource != "" && strings.TrimRight(prm.Resource, "/") != strings.TrimRight(remoteURL, "/") {
+				if prm.Resource != remoteURL {
 					return nil, fmt.Errorf("protected resource mismatch: expected %q, got %q", remoteURL, prm.Resource)
 				}
-				authServerURL = strings.TrimRight(prm.AuthorizationServers[0], "/")
+				authServerURL = prm.AuthorizationServers[0]
 				break
 			}
 		}
@@ -171,10 +175,10 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 		return nil, fmt.Errorf("parsing authorization server URL %q: %w", authServerURL, err)
 	}
 	authOrigin := authU.Scheme + "://" + authU.Host
-	authPath := strings.TrimRight(authU.Path, "/")
+	authEscapedPath := authU.EscapedPath()
 	var asmCandidates []string
-	if authPath != "" {
-		asmCandidates = append(asmCandidates, authOrigin+"/.well-known/oauth-authorization-server"+authPath)
+	if authEscapedPath != "" && authEscapedPath != "/" {
+		asmCandidates = append(asmCandidates, authOrigin+"/.well-known/oauth-authorization-server"+authEscapedPath)
 	}
 	asmCandidates = append(asmCandidates, authOrigin+"/.well-known/oauth-authorization-server")
 
@@ -431,25 +435,6 @@ func exchangeOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint,
 	}, nil
 }
 
-func acquireCredLock(credPath string) (func(), error) {
-	lockPath := credPath + ".lock"
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(lockPath) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("acquiring credentials lock %s: %w", lockPath, err)
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for credentials lock %s", lockPath)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
 func saveCredentialUnlocked(credPath string, cred *OAuthCredential) error {
 	dir := filepath.Dir(credPath)
 	storeMap := map[string]OAuthCredential{}
@@ -526,9 +511,11 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 			return "", err
 		}
 	}
-	dir := filepath.Dir(credPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("creating credentials dir: %w", err)
+	if _, err := os.Stat(credPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w at %s", ErrNoCredentials, credPath)
+		}
+		return "", fmt.Errorf("checking credentials %s: %w", credPath, err)
 	}
 	unlock, err := acquireCredLock(credPath)
 	if err != nil {

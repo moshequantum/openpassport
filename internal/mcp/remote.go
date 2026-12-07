@@ -164,14 +164,14 @@ func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response,
 	if err := ValidateRemoteURL(b.RemoteURL); err != nil {
 		return nil, nil, err
 	}
-	tok, err := b.resolveToken()
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolving auth token: %w", err)
-	}
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+		}
+		tok, err := b.resolveToken()
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving auth token: %w", err)
 		}
 		httpReq, err := http.NewRequest(http.MethodPost, b.RemoteURL, bytes.NewBufferString(line))
 		if err != nil {
@@ -193,12 +193,12 @@ func (b *RemoteBridge) doWithRetry(line string, maxRetries int) (*http.Response,
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRemoteResponseBytes+1))
 		_ = resp.Body.Close()
+		if len(body) > maxRemoteResponseBytes {
+			return nil, nil, fmt.Errorf("remote response exceeded %d bytes limit", maxRemoteResponseBytes)
+		}
 		if readErr != nil {
 			lastErr = readErr
 			continue
-		}
-		if len(body) > maxRemoteResponseBytes {
-			return nil, nil, fmt.Errorf("remote response exceeded %d bytes limit", maxRemoteResponseBytes)
 		}
 		if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
 			lastErr = fmt.Errorf("remote HTTP %d", resp.StatusCode)

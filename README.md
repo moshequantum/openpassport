@@ -35,7 +35,7 @@ When autonomous AI agents (Cursor, Claude Code, Windsurf, Devin) build or mainta
 
 ## 🏛️ The 7 Canonical Layers (SQLite-First)
 
-OpenPassport stores all business and technical truth inside a single transactional **SQLite + FTS5 database (`passport.db`)** with full revision history (`passport_revisions`) and SHA-256 self-sealing (`manifestSelfHash`), compiling to unified Markdown or PDF **on demand** without exposing loose `.md` files in production:
+OpenPassport stores all business and technical truth inside a single transactional **SQLite + FTS5 database (`passport.db`)** with full revision history (`passport_revisions`) and SHA-256 self-sealing (`manifestSelfHash`), compiling to unified Markdown on demand (ready for downstream PDF conversion) without exposing loose `.md` files in production:
 
 ```
 passport.db (SQLite + FTS5 + WAL, 0600)
@@ -90,24 +90,28 @@ go install github.com/moshequantum/openpassport/cmd/openpassport@latest
 ```bash
 # Scaffold & seal a canonical source package, then import into SQLite-First storage
 openpassport init ./passport-src --name "MyEnterprise" --originator "Founder Name"
-openpassport build ./passport-src --as-of 2026-12-07
+openpassport build ./passport-src --name "MyEnterprise" --originator "Founder Name" --as-of 2026-12-07
 openpassport import ./passport-src --db ./passport.db
 ```
 
 ### 3. Mutate, Audit & Compile On Demand
 ```bash
 # Atomic layer update (records revision, re-indexes FTS5, re-seals manifestSelfHash)
-openpassport set ./passport.db --layer state --text "# Current State\nasOf: 2026-12-07\n" --reason "Monthly update"
+openpassport set ./passport.db --layer state --text $'# Current State\nasOf: 2026-12-07\n' --reason "Monthly update"
 
 # Inspect revision history or compile a unified master document on demand
+# Note: use --profile full to include operational/private layers (e.g. state); core-public exports only public layers
 openpassport history ./passport.db --limit 10
-openpassport render ./passport.db --profile core-public --out ./PASSPORT.md
+openpassport render ./passport.db --profile full --out ./PASSPORT.md
 ```
 
 ### 4. Verify Cryptographic Integrity
 ```bash
+# Verifies the sealed source directory (./passport-src). To verify passport.db, use MCP verify_passport_integrity or re-import.
 openpassport verify ./passport-src
 ```
+
+> **Note on `export`:** `openpassport export ./passport-src --profile core-public --out bundle.tar.gz` packages the sealed source directory `./passport-src`, not mutations made solely inside `passport.db`.
 
 Output:
 ```
