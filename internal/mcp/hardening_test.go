@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,5 +172,23 @@ func TestOAuthPKCEFlowAndRefresh(t *testing.T) {
 	}
 	if tok != "acc_refreshed" {
 		t.Fatalf("expected refreshed token acc_refreshed, got %q", tok)
+	}
+
+	// Verify rotated refresh_token was persisted to disk
+	rawCreds, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatalf("reading credentials file: %v", err)
+	}
+	var saved map[string]OAuthCredential
+	if err := json.Unmarshal(rawCreds, &saved); err != nil {
+		t.Fatalf("parsing credentials file: %v", err)
+	}
+	if got := saved[srvURL+"/mcp"].RefreshToken; got != "ref_rotated" {
+		t.Fatalf("expected persisted refresh_token ref_rotated, got %q", got)
+	}
+
+	// Verify non-loopback remote cannot redirect OAuth to loopback
+	if err := validateOAuthTarget("https://mcp.multiversa.group/mcp", "http://127.0.0.1:9999/oauth/token"); err == nil {
+		t.Fatalf("expected non-loopback remote redirecting to loopback target to be rejected")
 	}
 }

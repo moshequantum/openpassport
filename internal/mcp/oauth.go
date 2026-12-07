@@ -86,6 +86,35 @@ func newHardenedOAuthClient() *http.Client {
 	}
 }
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(host)
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func validateOAuthTarget(remoteURL, targetURL string) error {
+	if err := ValidateRemoteURL(targetURL); err != nil {
+		return err
+	}
+	ru, err := url.Parse(strings.TrimSpace(remoteURL))
+	if err != nil {
+		return err
+	}
+	tu, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return err
+	}
+	if !isLoopbackHost(ru.Hostname()) && isLoopbackHost(tu.Hostname()) {
+		return fmt.Errorf("non-loopback remote %q cannot redirect OAuth to loopback target %q", remoteURL, targetURL)
+	}
+	return nil
+}
+
 // DiscoverOAuthMetadata resolves authorization server endpoints for remoteURL.
 func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL string) (*AuthServerMetadata, error) {
 	if err := ValidateRemoteURL(remoteURL); err != nil {
@@ -108,7 +137,7 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 	}
 	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
 
-	authOrigin := origin
+	authServerURL := origin
 	for _, prmURL := range prmCandidates {
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, prmURL, nil)
 		if rErr != nil {
@@ -123,47 +152,73 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 		if resp.StatusCode == http.StatusOK {
 			var prm ProtectedResourceMetadata
 			if json.Unmarshal(body, &prm) == nil && len(prm.AuthorizationServers) > 0 {
-				authOrigin = strings.TrimRight(prm.AuthorizationServers[0], "/")
+				if prm.Resource != "" && strings.TrimRight(prm.Resource, "/") != strings.TrimRight(remoteURL, "/") {
+					return nil, fmt.Errorf("protected resource mismatch: expected %q, got %q", remoteURL, prm.Resource)
+				}
+				authServerURL = strings.TrimRight(prm.AuthorizationServers[0], "/")
 				break
 			}
 		}
 	}
 
-	if err := ValidateRemoteURL(authOrigin); err != nil {
-		return nil, fmt.Errorf("unsafe authorization server %q: %w", authOrigin, err)
+	if err := validateOAuthTarget(remoteURL, authServerURL); err != nil {
+		return nil, fmt.Errorf("unsafe authorization server %q: %w", authServerURL, err)
 	}
 
-	// 2. Fetch RFC 8414 Authorization Server Metadata
-	asmURL := authOrigin + "/.well-known/oauth-authorization-server"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asmURL, nil)
+	// 2. Fetch RFC 8414 Authorization Server Metadata (path-scoped if issuer has path, else origin root)
+	authU, err := url.Parse(authServerURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parsing authorization server URL %q: %w", authServerURL, err)
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching %s: %w", asmURL, err)
+	authOrigin := authU.Scheme + "://" + authU.Host
+	authPath := strings.TrimRight(authU.Path, "/")
+	var asmCandidates []string
+	if authPath != "" {
+		asmCandidates = append(asmCandidates, authOrigin+"/.well-known/oauth-authorization-server"+authPath)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", asmURL, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("authorization server metadata HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
+	asmCandidates = append(asmCandidates, authOrigin+"/.well-known/oauth-authorization-server")
 
 	var meta AuthServerMetadata
-	if err := json.Unmarshal(body, &meta); err != nil {
-		return nil, fmt.Errorf("parsing authorization server metadata: %w", err)
+	var lastAsmErr error
+	for _, asmURL := range asmCandidates {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, asmURL, nil)
+		if rErr != nil {
+			lastAsmErr = rErr
+			continue
+		}
+		resp, dErr := client.Do(req)
+		if dErr != nil {
+			lastAsmErr = fmt.Errorf("fetching %s: %w", asmURL, dErr)
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastAsmErr = fmt.Errorf("reading %s: %w", asmURL, readErr)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastAsmErr = fmt.Errorf("authorization server metadata HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			continue
+		}
+		if uErr := json.Unmarshal(body, &meta); uErr != nil {
+			return nil, fmt.Errorf("parsing authorization server metadata: %w", uErr)
+		}
+		lastAsmErr = nil
+		break
 	}
-	if meta.Issuer != "" && strings.TrimRight(meta.Issuer, "/") != authOrigin {
-		return nil, fmt.Errorf("authorization server issuer mismatch: expected %q, got %q", authOrigin, meta.Issuer)
+	if lastAsmErr != nil {
+		return nil, lastAsmErr
+	}
+
+	if meta.Issuer == "" || strings.TrimRight(meta.Issuer, "/") != authServerURL {
+		return nil, fmt.Errorf("authorization server issuer mismatch: expected %q, got %q", authServerURL, meta.Issuer)
 	}
 	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" || meta.RegistrationEndpoint == "" {
 		return nil, errors.New("authorization server metadata missing required endpoints")
 	}
 	for _, ep := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
-		if err := ValidateRemoteURL(ep); err != nil {
+		if err := validateOAuthTarget(remoteURL, ep); err != nil {
 			return nil, fmt.Errorf("unsafe OAuth endpoint %q: %w", ep, err)
 		}
 	}
@@ -245,15 +300,14 @@ func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser fun
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if oauthErr := q.Get("error"); oauthErr != "" {
-			http.Error(w, "Authentication failed: "+oauthErr, http.StatusBadRequest)
-			resCh <- cbResult{err: fmt.Errorf("OAuth error: %s (%s)", oauthErr, q.Get("error_description"))}
-			return
-		}
 		gotState := q.Get("state")
 		if len(gotState) != len(state) || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
 			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
-			resCh <- cbResult{err: errors.New("OAuth state mismatch (CSRF protection)")}
+			return
+		}
+		if oauthErr := q.Get("error"); oauthErr != "" {
+			http.Error(w, "Authentication failed: "+oauthErr, http.StatusBadRequest)
+			resCh <- cbResult{err: fmt.Errorf("OAuth error: %s (%s)", oauthErr, q.Get("error_description"))}
 			return
 		}
 		code := q.Get("code")
@@ -377,12 +431,27 @@ func exchangeOAuthToken(ctx context.Context, client *http.Client, tokenEndpoint,
 	}, nil
 }
 
-// SaveCredential atomically persists OAuthCredential with strict 0600 permissions.
-func SaveCredential(credPath string, cred *OAuthCredential) error {
-	dir := filepath.Dir(credPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating credentials dir: %w", err)
+func acquireCredLock(credPath string) (func(), error) {
+	lockPath := credPath + ".lock"
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("acquiring credentials lock %s: %w", lockPath, err)
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timed out waiting for credentials lock %s", lockPath)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+func saveCredentialUnlocked(credPath string, cred *OAuthCredential) error {
+	dir := filepath.Dir(credPath)
 	storeMap := map[string]OAuthCredential{}
 	raw, err := os.ReadFile(credPath)
 	if err != nil {
@@ -392,6 +461,9 @@ func SaveCredential(credPath string, cred *OAuthCredential) error {
 	} else if len(strings.TrimSpace(string(raw))) > 0 {
 		if uErr := json.Unmarshal(raw, &storeMap); uErr != nil {
 			return fmt.Errorf("existing credentials file %s is corrupt: %w", credPath, uErr)
+		}
+		if storeMap == nil {
+			return fmt.Errorf("existing credentials file %s decoded to null", credPath)
 		}
 	}
 
@@ -431,6 +503,20 @@ func SaveCredential(credPath string, cred *OAuthCredential) error {
 	return nil
 }
 
+// SaveCredential atomically persists OAuthCredential with strict 0600 permissions and a cross-process lock.
+func SaveCredential(credPath string, cred *OAuthCredential) error {
+	dir := filepath.Dir(credPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating credentials dir: %w", err)
+	}
+	unlock, err := acquireCredLock(credPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return saveCredentialUnlocked(credPath, cred)
+}
+
 // LoadOrRefreshToken returns a valid Bearer access token for remoteURL, refreshing if needed.
 func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string, error) {
 	if credPath == "" {
@@ -440,6 +526,16 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 			return "", err
 		}
 	}
+	dir := filepath.Dir(credPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("creating credentials dir: %w", err)
+	}
+	unlock, err := acquireCredLock(credPath)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	raw, err := os.ReadFile(credPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -450,6 +546,9 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 	storeMap := map[string]OAuthCredential{}
 	if err := json.Unmarshal(raw, &storeMap); err != nil {
 		return "", fmt.Errorf("parsing credentials: %w", err)
+	}
+	if storeMap == nil {
+		return "", fmt.Errorf("parsing credentials: decoded to null")
 	}
 	cred, ok := storeMap[remoteURL]
 	if !ok {
@@ -480,7 +579,7 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = cred.RefreshToken
 	}
-	if err := SaveCredential(credPath, refreshed); err != nil {
+	if err := saveCredentialUnlocked(credPath, refreshed); err != nil {
 		return "", fmt.Errorf("persisting rotated OAuth token: %w", err)
 	}
 	return refreshed.AccessToken, nil
