@@ -33,34 +33,27 @@ When autonomous AI agents (Cursor, Claude Code, Windsurf, Devin) build or mainta
 
 ---
 
-## 🏛️ The 7 Canonical Layers
+## 🏛️ The 7 Canonical Layers (SQLite-First)
 
-An OpenPassport project organizes all truth into 7 deterministic Markdown layers:
+OpenPassport stores all business and technical truth inside a single transactional **SQLite + FTS5 database (`passport.db`)** with full revision history (`passport_revisions`) and SHA-256 self-sealing (`manifestSelfHash`), compiling to unified Markdown or PDF **on demand** without exposing loose `.md` files in production:
 
 ```
-docs/passport-context/
-├── .gitattributes          # Enforces strict LF (\n) line endings
-├── 01-IDENTITY.md          # Core identity: What the entity is and what it is NOT
-├── 02-DOCTRINE.md          # Operating axioms, reasoning foundations & anti-slop rules
-├── 03-VOICE.md             # Vocabulary whitelist/blacklist & conversational register
-├── 04-OFFER.md             # Catalog closure: Deliverables, scope boundaries & pricing
-├── 05-GOVERNANCE.md        # Safety precedence, legal boundaries & liability disclaimers
-├── 06-CURRENT-STATE.md     # Active metrics and state with strict timestamp (asOf)
-├── 07-EVIDENCE.md          # Claims verification & 5-state epistemological audit
-├── MASTER-PROMPT.md        # Unified machine prompt with strict precedence rules
-├── manifest.json           # Self-sealing manifest with SHA-256 hashes per layer
-└── generation.receipt.json # Build receipt with compilation metadata
+passport.db (SQLite + FTS5 + WAL, 0600)
+├── passport_meta         # Originator, cutoff date (asOf), active metadata
+├── passport_files        # 7 canonical layers + manifest + MASTER-PROMPT
+├── passport_fts          # FTS5 BM25 full-text index across all layers
+└── passport_revisions    # Immutable audit log & atomic rollback snapshots
 ```
 
-| Layer | Domain | Purpose & Epistemic Rule |
+| Layer Key | Domain | Purpose & Epistemic Rule |
 |---|---|---|
-| `01-IDENTITY.md` | Core Brand Identity | Definitive boundaries: explicitly defines what the product/founder is and is NOT. |
-| `02-DOCTRINE.md` | Epistemic Philosophy | Immutable axioms guiding agent reasoning and rejecting generic hype. |
-| `03-VOICE.md` | Tone & Vocabulary | Contrast matrix (*Never Say* vs. *Always Say*); approved and forbidden terms. |
-| `04-OFFER.md` | Closed Commercial Catalog | Exact deliverables, currency invariants, scope limits, and refund rules. |
-| `05-GOVERNANCE.md` | Authority & Safety | AI disclaimers, escalation gates, human-in-the-loop triggers, liability boundaries. |
-| `06-CURRENT-STATE.md` | Operational Reality | Dynamic business status bounded by an explicit cutoff date (`asOf: YYYY-MM-DD`). |
-| `07-EVIDENCE.md` | Claims Verification | Every marketing or technical claim classified across 5 epistemological states. |
+| `identity` | Core Brand Identity | Definitive boundaries: explicitly defines what the product/founder is and is NOT. |
+| `doctrine` | Epistemic Philosophy | Immutable axioms guiding agent reasoning and rejecting generic hype. |
+| `voice` | Tone & Vocabulary | Contrast matrix (*Never Say* vs. *Always Say*); approved and forbidden terms. |
+| `offer` | Closed Commercial Catalog | Exact deliverables, currency invariants, scope limits, and refund rules. |
+| `governance` | Authority & Safety | AI disclaimers, escalation gates, human-in-the-loop triggers, liability boundaries. |
+| `state` | Operational Reality | Dynamic business status bounded by an explicit cutoff date (`asOf: YYYY-MM-DD`). |
+| `evidence` | Claims Verification | Every marketing or technical claim classified across 5 epistemological states. |
 
 ---
 
@@ -93,24 +86,27 @@ Or install via Go:
 go install github.com/moshequantum/openpassport/cmd/openpassport@latest
 ```
 
-### 2. Initialize a Context Package
+### 2. Import or Initialize a SQLite Passport (`passport.db`)
 ```bash
-openpassport init ./docs/passport-context --name "MyEnterprise" --originator "Founder Name"
+# Scaffold & seal a canonical source package, then import into SQLite-First storage
+openpassport init ./passport-src --name "MyEnterprise" --originator "Founder Name"
+openpassport build ./passport-src --as-of 2026-12-07
+openpassport import ./passport-src --db ./passport.db
 ```
 
-### 3. Audit & Lint
+### 3. Mutate, Audit & Compile On Demand
 ```bash
-openpassport lint ./docs/passport-context
+# Atomic layer update (records revision, re-indexes FTS5, re-seals manifestSelfHash)
+openpassport set ./passport.db --layer state --text "# Current State\nasOf: 2026-12-07\n" --reason "Monthly update"
+
+# Inspect revision history or compile a unified master document on demand
+openpassport history ./passport.db --limit 10
+openpassport render ./passport.db --profile core-public --out ./PASSPORT.md
 ```
 
-### 4. Build & Seal with SHA-256
+### 4. Verify Cryptographic Integrity
 ```bash
-openpassport build ./docs/passport-context --as-of 2026-11-05
-```
-
-### 5. Verify Integrity
-```bash
-openpassport verify ./docs/passport-context
+openpassport verify ./passport-src
 ```
 
 Output:
