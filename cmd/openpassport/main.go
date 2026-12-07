@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/moshequantum/openpassport/internal/mcp"
 	"github.com/moshequantum/openpassport/internal/passport"
@@ -25,13 +26,27 @@ func formatMsg(emoji, text string) string {
 	return emoji + " " + text
 }
 
+func stripGlobalFlags(args []string) []string {
+	var out []string
+	for _, a := range args {
+		if a == "--no-emoji" {
+			noEmoji = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 func main() {
-	if len(os.Args) < 2 {
+	rawArgs := stripGlobalFlags(os.Args[1:])
+	if len(rawArgs) < 1 {
 		printUsage()
 		os.Exit(2)
 	}
 
-	cmd := os.Args[1]
+	cmd := rawArgs[0]
+	rest := rawArgs[1:]
 
 	switch cmd {
 	case "version", "--version", "-v":
@@ -39,19 +54,19 @@ func main() {
 		return
 
 	case "passport":
-		handlePassport(os.Args[2:])
+		handlePassport(rest)
 
 	case "init", "lint", "build", "verify", "export", "diff":
-		handlePassport(os.Args[1:])
+		handlePassport(rawArgs)
 
 	case "update":
-		handleUpdate(os.Args[2:])
+		handleUpdate(rest)
 
 	case "mcp":
-		handleMCP(os.Args[2:])
+		handleMCP(rest)
 
 	case "import", "set", "history", "rollback", "render":
-		handleSQLiteCmd(cmd, os.Args[2:])
+		handleSQLiteCmd(cmd, rest)
 
 	case "help", "--help", "-h":
 		printUsage()
@@ -97,7 +112,7 @@ Opciones generales:
 
 func handlePassport(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "Error: Falta el subcomando de passport (init, lint, build, verify, export).")
+		fmt.Fprintln(os.Stderr, "Error: Falta el subcomando de passport (init, lint, build, verify, diff, export).")
 		os.Exit(2)
 	}
 
@@ -425,15 +440,22 @@ func handleMCP(args []string) {
 	}
 }
 
+func splitPositionalTarget(args []string, defaultTarget string) (string, []string) {
+	if len(args) > 0 && !isFlag(args[0]) {
+		return args[0], args[1:]
+	}
+	return defaultTarget, args
+}
+
 func handleSQLiteCmd(cmd string, args []string) {
 	switch cmd {
 	case "import":
+		dir, flagArgs := splitPositionalTarget(args, ".")
 		fs := flag.NewFlagSet("import", flag.ContinueOnError)
 		dbPath := fs.String("db", "passport.db", "Ruta de la base de datos SQLite de salida")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(flagArgs); err != nil {
 			os.Exit(2)
 		}
-		dir := "."
 		if fs.NArg() > 0 {
 			dir = fs.Arg(0)
 		}
@@ -455,16 +477,16 @@ func handleSQLiteCmd(cmd string, args []string) {
 		fmt.Println(formatMsg("✅", fmt.Sprintf("Pasaporte importado y verificado en %s (selfHash=%s)", *dbPath, rep.ComputedSelfHash)))
 
 	case "set":
+		dbPath, flagArgs := splitPositionalTarget(args, "passport.db")
 		fs := flag.NewFlagSet("set", flag.ContinueOnError)
-		layer := fs.String("layer", "", "Capa a actualizar (identity, doctrine, voice, offer, governance, state, evidence)")
+		layer := fs.String("layer", "", "Capa a actualizar (identity, doctrine, voice, offer, governance, state, evidence, master-prompt)")
 		filePath := fs.String("file", "", "Archivo con el nuevo contenido")
 		text := fs.String("text", "", "Nuevo contenido directo")
 		reason := fs.String("reason", "", "Motivo del cambio")
 		author := fs.String("author", "cli", "Autor del cambio")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(flagArgs); err != nil {
 			os.Exit(2)
 		}
-		dbPath := "passport.db"
 		if fs.NArg() > 0 {
 			dbPath = fs.Arg(0)
 		}
@@ -477,8 +499,9 @@ func handleSQLiteCmd(cmd string, args []string) {
 			"state":         "06-CURRENT-STATE.md",
 			"current-state": "06-CURRENT-STATE.md",
 			"evidence":      "07-EVIDENCE.md",
+			"master-prompt": "MASTER-PROMPT.md",
 		}
-		relPath, ok := layerMap[*layer]
+		relPath, ok := layerMap[strings.ToLower(strings.TrimSpace(*layer))]
 		if !ok {
 			fmt.Fprintf(os.Stderr, "Capa no válida (--layer): %s\n", *layer)
 			os.Exit(2)
@@ -512,12 +535,12 @@ func handleSQLiteCmd(cmd string, args []string) {
 		_ = enc.Encode(res)
 
 	case "history":
+		dbPath, flagArgs := splitPositionalTarget(args, "passport.db")
 		fs := flag.NewFlagSet("history", flag.ContinueOnError)
 		limit := fs.Int("limit", 20, "Máximo de revisiones")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(flagArgs); err != nil {
 			os.Exit(2)
 		}
-		dbPath := "passport.db"
 		if fs.NArg() > 0 {
 			dbPath = fs.Arg(0)
 		}
@@ -537,17 +560,17 @@ func handleSQLiteCmd(cmd string, args []string) {
 		_ = enc.Encode(revs)
 
 	case "rollback":
+		dbPath, flagArgs := splitPositionalTarget(args, "passport.db")
 		fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
 		rev := fs.Int64("rev", 0, "ID de revisión a restaurar")
 		author := fs.String("author", "cli", "Autor del rollback")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(flagArgs); err != nil {
 			os.Exit(2)
 		}
 		if *rev <= 0 {
 			fmt.Fprintln(os.Stderr, "Error: --rev es obligatorio (> 0).")
 			os.Exit(2)
 		}
-		dbPath := "passport.db"
 		if fs.NArg() > 0 {
 			dbPath = fs.Arg(0)
 		}
@@ -567,13 +590,13 @@ func handleSQLiteCmd(cmd string, args []string) {
 		_ = enc.Encode(res)
 
 	case "render":
+		dbPath, flagArgs := splitPositionalTarget(args, "passport.db")
 		fs := flag.NewFlagSet("render", flag.ContinueOnError)
 		profile := fs.String("profile", "full", "Perfil a renderizar (core-public, full)")
 		outPath := fs.String("out", "", "Archivo de salida opcional (.md)")
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(flagArgs); err != nil {
 			os.Exit(2)
 		}
-		dbPath := "passport.db"
 		if fs.NArg() > 0 {
 			dbPath = fs.Arg(0)
 		}

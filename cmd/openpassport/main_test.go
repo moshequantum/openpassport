@@ -178,4 +178,42 @@ func TestCLI(t *testing.T) {
 			t.Fatalf("expected valid=false and non-empty issues, got: %+v", failRes)
 		}
 	})
+
+	t.Run("sqlite_import_set_history_rollback_render_positional_args", func(t *testing.T) {
+		dir := t.TempDir()
+		copyTemplateForCLI(t, dir)
+		dbPath := filepath.Join(t.TempDir(), "passport.db")
+
+		code, out, errOut := runCLI(t, binPath, "import", dir, "--db", dbPath, "--no-emoji")
+		if code != 0 {
+			t.Fatalf("import failed (code=%d): out=%s err=%s", code, out, errOut)
+		}
+
+		// Positional dbPath BEFORE flags (regression test for flag parsing)
+		code, out, errOut = runCLI(t, binPath, "set", dbPath, "--layer", "master-prompt", "--text", "# Master Prompt v2\n", "--reason", "cli test")
+		if code != 0 {
+			t.Fatalf("set failed (code=%d): out=%s err=%s", code, out, errOut)
+		}
+
+		code, out, errOut = runCLI(t, binPath, "history", dbPath, "--limit", "5")
+		if code != 0 {
+			t.Fatalf("history failed (code=%d): out=%s err=%s", code, out, errOut)
+		}
+		if !strings.Contains(out, "MASTER-PROMPT.md") {
+			t.Fatalf("expected MASTER-PROMPT.md in history output, got: %s", out)
+		}
+
+		code, out, errOut = runCLI(t, binPath, "render", dbPath, "--profile", "core-public")
+		if code != 0 {
+			t.Fatalf("render failed (code=%d): out=%s err=%s", code, out, errOut)
+		}
+		if !strings.Contains(out, "01-IDENTITY.md") {
+			t.Fatalf("expected 01-IDENTITY.md in rendered core-public output")
+		}
+
+		code, out, errOut = runCLI(t, binPath, "rollback", dbPath, "--rev", "1")
+		if code != 0 {
+			t.Fatalf("rollback failed (code=%d): out=%s err=%s", code, out, errOut)
+		}
+	})
 }

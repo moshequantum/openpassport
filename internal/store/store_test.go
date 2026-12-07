@@ -215,6 +215,11 @@ func TestSQLiteTransactionalUpdateRollbackAndRender(t *testing.T) {
 		t.Fatalf("expected rendered document to include updated identity, err=%v", err)
 	}
 
+	// Unknown profile should fail closed
+	if _, err := RenderUnifiedMarkdown(st, "nonexistent-profile"); err == nil {
+		t.Fatalf("expected RenderUnifiedMarkdown to fail closed on unknown profile")
+	}
+
 	// Rollback to pre-rev-1
 	if _, err := st.RollbackRevision(res.RevisionID, "moshe"); err != nil {
 		t.Fatalf("RollbackRevision failed: %v", err)

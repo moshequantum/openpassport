@@ -13,10 +13,10 @@
 [![MCP](https://img.shields.io/badge/MCP-Native%20Server-white?style=flat-square&logo=anthropic)](#model-context-protocol-mcp)
 
 <p align="center">
-  Stop context drift and LLM hallucinations. OpenPassport compiles raw business discovery into an immutable, cryptographically sealed 7-layer semantic context package.
+  Stop context drift and LLM hallucinations. OpenPassport compiles raw business discovery into an immutable, cryptographically sealed 7-layer semantic context package backed by a transactional SQLite + FTS5 engine and a native Go MCP server.
 </p>
 
-[Quickstart](#quickstart) • [The 7 Semantic Layers](#the-7-canonical-layers) • [Precedence Hierarchy](#mathematical-precedence-hierarchy) • [CLI Commands](#cli-reference) • [MCP Server](#model-context-protocol-mcp) • [Security](#security)
+[Quickstart](#quickstart) • [The 7 Semantic Layers](#the-7-canonical-layers) • [Precedence Hierarchy](#mathematical-precedence-hierarchy) • [CLI Reference](#cli-reference) • [SQLite-First Workflow](#sqlite-first-transactional-workflow) • [MCP Server](#model-context-protocol-mcp) • [Security](#security)
 
 </div>
 
@@ -129,15 +129,44 @@ Output:
 | `lint` | `[dir] [--json]` | Audits formatting, CRLF presence, and layer completeness. |
 | `build` | `[dir] [--as-of YYYY-MM-DD] [--fix-crlf]` | Normalizes content, computes SHA-256 hashes, and deterministically seals `manifest.json`. |
 | `verify` | `[dir] [--json]` | Read-only verification of cryptographic checksums and LF contract. |
+| `diff` | `[dir] [--json]` | Shows `modified`, `missing`, `crlf`, and `untracked` drift against `manifest.json`. |
 | `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages an authenticated deterministic profile bundle. |
+| `import` | `[dir] [--db <file>]` | Imports a passport directory into a local `passport.db` (SQLite-First). |
+| `set` | `[db] --layer <key> (--text <str> \| --file <path>) [--reason <str>] [--author <str>]` | Atomically updates a layer in SQLite, records a revision, re-indexes FTS5, and re-seals `manifestSelfHash`. |
+| `history` | `[db] [--limit <n>]` | Lists layer revision history stored in SQLite. |
+| `rollback` | `[db] --rev <id> [--author <str>]` | Restores a layer to a prior revision and re-seals `manifest.json`. |
+| `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document. |
 | `mcp` | `[--passport <dir>] [--db <file>] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote Streamable HTTP endpoint. |
 | `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |
 | `version` | — | Displays the current CLI version and standard specification. |
+
+> **Global Flag:** Pass `--no-emoji` to disable emoji output for CI/CD logs.
 
 ### Exit Codes:
 * `0`: Success / Verification PASS.
 * `1`: Verification, linting, or integrity failure.
 * `2`: Syntax, argument, or usage error.
+
+---
+
+## 🗄️ SQLite-First Transactional Workflow
+
+Starting in `v1.3.0`, OpenPassport supports a **SQLite-First** lifecycle (`modernc.org/sqlite`, zero CGO) with FTS5 full-text indexing and atomic revision tracking:
+
+```bash
+# 1. Import a sealed directory into passport.db
+openpassport import ./docs/passport-context --db ./passport.db
+
+# 2. Mutate a layer atomically (records revision, updates FTS5, re-seals manifestSelfHash)
+openpassport set ./passport.db --layer state --text "# Current State\nasOf: 2026-12-07\n" --reason "Update cutoff"
+
+# 3. Inspect revision history or rollback
+openpassport history ./passport.db --limit 10
+openpassport rollback ./passport.db --rev 1
+
+# 4. Compile into a single master document
+openpassport render ./passport.db --profile core-public --out ./PASSPORT.md
+```
 
 ---
 
@@ -150,11 +179,13 @@ OpenPassport ships with a native **Go + SQLite** MCP server built directly into 
   "mcpServers": {
     "openpassport": {
       "command": "openpassport",
-      "args": ["mcp", "--passport", "./docs/passport-context", "--db", "./passport.db"]
+      "args": ["mcp", "--db", "./passport.db"]
     }
   }
 }
 ```
+
+> Pass `--passport ./docs/passport-context` alongside `--db` if you want to sync from a Markdown directory on startup.
 
 You can also bridge a local stdio client to a remote Streamable HTTP endpoint (such as MultiversaOS Cloud Runtime):
 
@@ -170,8 +201,22 @@ You can also bridge a local stdio client to a remote Streamable HTTP endpoint (s
 ```
 
 ### Exposed Capabilities:
-* **Resources:** `passport://identity`, `passport://doctrine`, `passport://voice`, `passport://offer`, `passport://governance`, `passport://current-state`, `passport://state`, `passport://evidence`, `passport://manifest`, `passport://master-prompt`.
-* **Tools:** `get_passport_manifest`, `get_passport_layer`, `get_layer_content`, `check_claim_evidence`, `resolve_context` (Fail-Closed), `verify_passport_integrity`.
+* **Resources (10):** `passport://identity`, `passport://doctrine`, `passport://voice`, `passport://offer`, `passport://governance`, `passport://current-state`, `passport://state`, `passport://evidence`, `passport://manifest`, `passport://master-prompt`.
+* **Tools (8):**
+  * `get_passport_manifest` — Retrieves the cryptographic manifest and metadata.
+  * `get_passport_layer` / `get_layer_content` — Reads a canonical layer by key (`layer` or `layer_key`).
+  * `check_claim_evidence` — Queries FTS5-indexed layers and `07-EVIDENCE.md` for claim verification.
+  * `resolve_context` — **Fail-Closed** context resolution enforcing the mathematical precedence hierarchy, profile visibility, and optional `query`/`layer_keys` filtering.
+  * `verify_passport_integrity` — Audits SHA-256 checksums, `manifestSelfHash`, and LF line endings.
+  * `update_passport_layer` — Atomically updates a layer in SQLite, stores a revision, re-indexes FTS5, and re-seals `manifestSelfHash`.
+  * `render_unified_passport` — Compiles the passport from SQLite into a single master Markdown document.
+
+---
+
+## 🧩 Architecture & Cross-Language Parity
+
+* **Go Engine (`cmd/openpassport`, `internal/passport`, `internal/store`, `internal/mcp`, `pkg/verify`):** Single-binary CLI, pure-Go SQLite + FTS5 store (`modernc.org/sqlite`), and native JSON-RPC 2.0 MCP server + HTTP/SSE remote bridge.
+* **TypeScript Packages (`packages/passport-core`, `packages/mcp-passport`):** Zero-dependency core verifier/builder and Node MCP server validated against the same cross-language golden vectors in [`testdata/vectors/`](testdata/vectors/manifest.json).
 
 ---
 

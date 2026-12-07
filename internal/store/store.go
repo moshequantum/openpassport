@@ -835,13 +835,18 @@ func RenderUnifiedMarkdown(st PassportStore, profileID string) (string, error) {
 	}
 
 	var targetFiles []string
+	foundProfile := false
 	for _, p := range m.Profiles {
 		if strings.EqualFold(p.ID, profileID) {
 			targetFiles = p.Files
+			foundProfile = true
 			break
 		}
 	}
-	if len(targetFiles) == 0 {
+	if !foundProfile {
+		if !strings.EqualFold(profileID, "full") {
+			return "", fmt.Errorf("profile %q not found in manifest.json (fail-closed)", profileID)
+		}
 		for _, f := range m.Files {
 			if f.Path != "manifest.json" {
 				targetFiles = append(targetFiles, f.Path)
