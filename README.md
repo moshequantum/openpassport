@@ -145,7 +145,7 @@ Output:
 | `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document. |
 | `mcp` | `[--passport <dir>] [--db <file>] [--read-only] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote HTTPS/OAuth endpoint. |
 | `login` | `--remote <url>` | Authenticates via OAuth 2.1 + PKCE (`S256`) and stores credentials securely (`0600`). |
-| `update` | `[--check]` | Checks GitHub Releases for a newer release and reports whether it publishes `SHA256SUMS`. It does not download or replace the binary; installation goes through `go install`, which verifies module checksums. |
+| `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |
 | `version` | — | Displays the current CLI version and standard specification. |
 
 > **Global Flag:** Pass `--no-emoji` to disable emoji output for CI/CD logs.
@@ -194,6 +194,8 @@ OpenPassport ships with a native **Go + SQLite** MCP server built directly into 
 ```
 
 > Pass `--passport ./templates/open-passport-template` alongside `--db` if you want to sync from a Markdown directory on startup.
+
+You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
 
 You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
 

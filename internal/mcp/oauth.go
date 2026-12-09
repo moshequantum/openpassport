@@ -18,9 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -35,12 +33,11 @@ type ProtectedResourceMetadata struct {
 
 // AuthServerMetadata follows RFC 8414 /.well-known/oauth-authorization-server.
 type AuthServerMetadata struct {
-	Issuer                        string   `json:"issuer"`
-	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
-	TokenEndpoint                 string   `json:"token_endpoint"`
-	RevocationEndpoint            string   `json:"revocation_endpoint"`
-	RegistrationEndpoint          string   `json:"registration_endpoint"`
-	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
+	Issuer                string `json:"issuer"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
+	RegistrationEndpoint  string `json:"registration_endpoint"`
 }
 
 // OAuthCredential stores a tenant's OAuth 2.1 tokens for a remote MCP endpoint.
@@ -81,47 +78,8 @@ func GeneratePKCE() (verifier, challenge, state string, err error) {
 }
 
 func newHardenedOAuthClient() *http.Client {
-	return newHardenedOAuthClientForRemote("")
-}
-
-func newHardenedOAuthClientForRemote(remoteURL string) *http.Client {
-	allowLoopback := true
-	if strings.TrimSpace(remoteURL) != "" {
-		if ru, err := url.Parse(strings.TrimSpace(remoteURL)); err == nil {
-			allowLoopback = isLoopbackHost(ru.Hostname())
-		}
-	}
-
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !allowLoopback {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-				if err != nil {
-					return nil, err
-				}
-				var nonLoopback []string
-				for _, ip := range ips {
-					if ip.IP.IsLoopback() {
-						return nil, fmt.Errorf("non-loopback remote %q cannot connect to loopback address %s", remoteURL, ip.IP.String())
-					}
-					nonLoopback = append(nonLoopback, net.JoinHostPort(ip.IP.String(), port))
-				}
-				if len(nonLoopback) > 0 {
-					return dialer.DialContext(ctx, network, nonLoopback[0])
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
-	}
-
 	return &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: tr,
+		Timeout: 20 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -157,36 +115,13 @@ func validateOAuthTarget(remoteURL, targetURL string) error {
 	return nil
 }
 
-func extractResourceMetadataURL(headerVal string) string {
-	if headerVal == "" {
-		return ""
-	}
-	lower := strings.ToLower(headerVal)
-	idx := strings.Index(lower, "resource_metadata=")
-	if idx == -1 {
-		return ""
-	}
-	rest := strings.TrimSpace(headerVal[idx+len("resource_metadata="):])
-	if strings.HasPrefix(rest, "\"") {
-		rest = rest[1:]
-		if end := strings.Index(rest, "\""); end != -1 {
-			return strings.TrimSpace(rest[:end])
-		}
-		return ""
-	}
-	if end := strings.IndexAny(rest, ",; \t"); end != -1 {
-		rest = rest[:end]
-	}
-	return strings.TrimSpace(rest)
-}
-
 // DiscoverOAuthMetadata resolves authorization server endpoints for remoteURL.
 func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL string) (*AuthServerMetadata, error) {
 	if err := ValidateRemoteURL(remoteURL); err != nil {
 		return nil, err
 	}
 	if client == nil {
-		client = newHardenedOAuthClientForRemote(remoteURL)
+		client = newHardenedOAuthClient()
 	}
 	u, err := url.Parse(remoteURL)
 	if err != nil {
@@ -194,19 +129,8 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 	}
 	origin := u.Scheme + "://" + u.Host
 
-	// 1. Try RFC 9728 Protected Resource Metadata:
-	// first check WWW-Authenticate resource_metadata from the resource, then path-scoped & origin root fallbacks.
+	// 1. Try RFC 9728 Protected Resource Metadata (path-scoped first, then origin root)
 	var prmCandidates []string
-	if probeReq, pErr := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil); pErr == nil {
-		if probeResp, pDoErr := client.Do(probeReq); pDoErr == nil {
-			_ = probeResp.Body.Close()
-			if advertised := extractResourceMetadataURL(probeResp.Header.Get("WWW-Authenticate")); advertised != "" {
-				if err := validateOAuthTarget(remoteURL, advertised); err == nil {
-					prmCandidates = append(prmCandidates, advertised)
-				}
-			}
-		}
-	}
 	escapedPath := u.EscapedPath()
 	resourceSuffix := escapedPath
 	if u.RawQuery != "" {
@@ -291,14 +215,11 @@ func DiscoverOAuthMetadata(ctx context.Context, client *http.Client, remoteURL s
 		return nil, lastAsmErr
 	}
 
-	if meta.Issuer == "" || meta.Issuer != authServerURL {
+	if meta.Issuer == "" || strings.TrimRight(meta.Issuer, "/") != authServerURL {
 		return nil, fmt.Errorf("authorization server issuer mismatch: expected %q, got %q", authServerURL, meta.Issuer)
 	}
 	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" || meta.RegistrationEndpoint == "" {
 		return nil, errors.New("authorization server metadata missing required endpoints")
-	}
-	if !slices.Contains(meta.CodeChallengeMethodsSupported, "S256") {
-		return nil, errors.New("authorization server metadata does not advertise S256 PKCE support")
 	}
 	for _, ep := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
 		if err := validateOAuthTarget(remoteURL, ep); err != nil {
@@ -351,7 +272,7 @@ func RegisterDynamicClient(ctx context.Context, client *http.Client, regEndpoint
 
 // LoginOAuth runs the full OAuth 2.1 + PKCE (S256) flow against remoteURL and persists credentials.
 func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser func(string) error) (*OAuthCredential, error) {
-	client := newHardenedOAuthClientForRemote(remoteURL)
+	client := newHardenedOAuthClient()
 	meta, err := DiscoverOAuthMetadata(ctx, client, remoteURL)
 	if err != nil {
 		return nil, err
@@ -400,7 +321,7 @@ func LoginOAuth(ctx context.Context, remoteURL, credPath string, openBrowser fun
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, "<html><body><h2>Authorization code received.</h2><p>You can close this window and check your terminal for the authentication result.</p></body></html>")
+		_, _ = io.WriteString(w, "<html><body><h2>OpenPassport authenticated.</h2><p>You can close this window and return to your terminal.</p></body></html>")
 		resCh <- cbResult{code: code}
 	})
 
@@ -537,7 +458,7 @@ func saveCredentialUnlocked(credPath string, cred *OAuthCredential) error {
 		return err
 	}
 
-	tmp, err := createPrivateTempFile(dir)
+	tmp, err := os.CreateTemp(dir, ".credentials-*.tmp")
 	if err != nil {
 		return fmt.Errorf("creating temp credentials file: %w", err)
 	}
@@ -548,6 +469,10 @@ func saveCredentialUnlocked(credPath string, cred *OAuthCredential) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("setting temp credentials permissions: %w", err)
+	}
 	if _, err := tmp.Write(encoded); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("writing temp credentials: %w", err)
@@ -563,35 +488,18 @@ func saveCredentialUnlocked(credPath string, cred *OAuthCredential) error {
 	return nil
 }
 
-var (
-	rotatedCacheMu    sync.Mutex
-	rotatedTokenCache = map[string]OAuthCredential{}
-)
-
-func rotatedCacheKey(credPath, remoteURL string) string {
-	return credPath + "\x00" + remoteURL
-}
-
 // SaveCredential atomically persists OAuthCredential with strict 0600 permissions and a cross-process lock.
 func SaveCredential(credPath string, cred *OAuthCredential) error {
 	dir := filepath.Dir(credPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating credentials dir: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	unlock, err := acquireCredLock(ctx, credPath)
+	unlock, err := acquireCredLock(credPath)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := saveCredentialUnlocked(credPath, cred); err != nil {
-		return err
-	}
-	rotatedCacheMu.Lock()
-	delete(rotatedTokenCache, rotatedCacheKey(credPath, cred.RemoteURL))
-	rotatedCacheMu.Unlock()
-	return nil
+	return saveCredentialUnlocked(credPath, cred)
 }
 
 // LoadOrRefreshToken returns a valid Bearer access token for remoteURL, refreshing if needed.
@@ -609,7 +517,7 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 		}
 		return "", fmt.Errorf("checking credentials %s: %w", credPath, err)
 	}
-	unlock, err := acquireCredLock(ctx, credPath)
+	unlock, err := acquireCredLock(credPath)
 	if err != nil {
 		return "", err
 	}
@@ -634,21 +542,6 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 		return "", fmt.Errorf("%w for %s", ErrNoCredentials, remoteURL)
 	}
 
-	// If a prior refresh rotated the token in memory but disk persistence failed, prefer the
-	// cached replacement and retry persisting it so we never reuse a revoked refresh_token.
-	cacheKey := rotatedCacheKey(credPath, remoteURL)
-	rotatedCacheMu.Lock()
-	cached, hasCached := rotatedTokenCache[cacheKey]
-	rotatedCacheMu.Unlock()
-	if hasCached {
-		if err := saveCredentialUnlocked(credPath, &cached); err == nil {
-			rotatedCacheMu.Lock()
-			delete(rotatedTokenCache, cacheKey)
-			rotatedCacheMu.Unlock()
-		}
-		cred = cached
-	}
-
 	now := time.Now().Unix()
 	if cred.RefreshToken == "" {
 		if now < cred.ExpiresAt {
@@ -661,33 +554,21 @@ func LoadOrRefreshToken(ctx context.Context, credPath, remoteURL string) (string
 		return cred.AccessToken, nil
 	}
 
-	refreshed, err := exchangeOAuthToken(ctx, newHardenedOAuthClientForRemote(cred.RemoteURL), cred.TokenEndpoint, cred.RemoteURL, url.Values{
+	refreshed, err := exchangeOAuthToken(ctx, newHardenedOAuthClient(), cred.TokenEndpoint, cred.RemoteURL, url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {cred.ClientID},
 		"refresh_token": {cred.RefreshToken},
 		"resource":      {cred.RemoteURL},
 	}, cred.ClientID)
 	if err != nil {
-		if time.Now().Unix() < cred.ExpiresAt {
-			return cred.AccessToken, nil
-		}
-		return "", fmt.Errorf("refreshing OAuth token (re-run 'openpassport login --remote %s'): %w", remoteURL, err)
+		return "", fmt.Errorf("refreshing OAuth token: %w", err)
 	}
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = cred.RefreshToken
 	}
 	if err := saveCredentialUnlocked(credPath, refreshed); err != nil {
-		rotatedCacheMu.Lock()
-		rotatedTokenCache[cacheKey] = *refreshed
-		rotatedCacheMu.Unlock()
-		if time.Now().Unix() < refreshed.ExpiresAt {
-			return refreshed.AccessToken, nil
-		}
-		return "", fmt.Errorf("persisting rotated OAuth token (re-run 'openpassport login --remote %s'): %w", remoteURL, err)
+		return "", fmt.Errorf("persisting rotated OAuth token: %w", err)
 	}
-	rotatedCacheMu.Lock()
-	delete(rotatedTokenCache, cacheKey)
-	rotatedCacheMu.Unlock()
 	return refreshed.AccessToken, nil
 }
 

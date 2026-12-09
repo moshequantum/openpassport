@@ -57,6 +57,9 @@ func ExportProfile(dir, profileID, outFile string) error {
 	allowedMap["manifest.json"] = true
 	allowedMap["MASTER-PROMPT.md"] = true
 	for _, f := range matchedProfile.Files {
+		if isPublicProfile && visibilityMap[f] != "public" {
+			return fmt.Errorf("security violation (fail-closed): public profile %q references non-public file %q", profileID, f)
+		}
 		allowedMap[f] = true
 	}
 
