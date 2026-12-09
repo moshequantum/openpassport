@@ -29,7 +29,12 @@ When autonomous AI agents (Cursor, Claude Code, Windsurf, Devin) build or mainta
 2. **Ungrounded Hallucinations:** Agents invent non-existent APIs, violate business constraints, and generate toxic copy without rigid guardrails.
 3. **No Cryptographic Provenance:** There is no tamper-proof guarantee that the rules given to an agent match the originator's authoritative baseline.
 
-**OpenPassport solves this at the architectural layer.** It treats business and technical context as compiled, versioned, and cryptographically verified code.
+**OpenPassport solves this at the architectural layer.** It treats business and technical truth—brand voice, closed commercial offers, and governance gates—as compiled, versioned, and cryptographically verified code, preventing unauthorized promises, tone drift, and ungrounded claims before they reach production.
+
+### Before vs. After (60-Second Impact)
+
+* **Without OpenPassport:** A user asks your AI coding or support agent for *"a free custom audit or 30% discount"*. The LLM improvises from prior knowledge and invents an unapproved offer.
+* **With OpenPassport (`resolve_context`):** The agent resolves `Governance (05)` and `Offer (04)` ahead of `LLM Prior Knowledge`. Because `04-OFFER.md` defines a closed catalog and `05-GOVERNANCE.md` forbids uncompensated scope, **the agent fails closed** and responds strictly within approved commercial boundaries.
 
 ---
 
@@ -45,15 +50,15 @@ passport.db (SQLite + FTS5 + WAL, 0600)
 └── passport_revisions    # Immutable audit log & atomic rollback snapshots
 ```
 
-| Layer Key | Domain | Purpose & Epistemic Rule |
-|---|---|---|
-| `identity` | Core Brand Identity | Definitive boundaries: explicitly defines what the product/founder is and is NOT. |
-| `doctrine` | Epistemic Philosophy | Immutable axioms guiding agent reasoning and rejecting generic hype. |
-| `voice` | Tone & Vocabulary | Contrast matrix (*Never Say* vs. *Always Say*); approved and forbidden terms. |
-| `offer` | Closed Commercial Catalog | Exact deliverables, currency invariants, scope limits, and refund rules. |
-| `governance` | Authority & Safety | AI disclaimers, escalation gates, human-in-the-loop triggers, liability boundaries. |
-| `state` | Operational Reality | Dynamic business status bounded by an explicit cutoff date (`asOf: YYYY-MM-DD`). |
-| `evidence` | Claims Verification | Every marketing or technical claim classified across 5 epistemological states. |
+| Layer | Key | Domain | Purpose & Epistemic Rule |
+|---|---|---|---|
+| `01` | `identity` | Core Brand Identity | Definitive boundaries: explicitly defines what the product/founder is and is NOT. |
+| `02` | `doctrine` | Epistemic Philosophy | Immutable axioms guiding agent reasoning and rejecting generic hype. |
+| `03` | `voice` | Tone & Vocabulary | Contrast matrix (*Never Say* vs. *Always Say*); approved and forbidden terms. |
+| `04` | `offer` | Closed Commercial Catalog | Exact deliverables, currency invariants, scope limits, and refund rules. |
+| `05` | `governance` | Authority & Safety | AI disclaimers, escalation gates, human-in-the-loop triggers, liability boundaries. |
+| `06` | `state` | Operational Reality | Dynamic business status bounded by an explicit cutoff date (`asOf: YYYY-MM-DD`). |
+| `07` | `evidence` | Claims Verification | Every marketing or technical claim classified across 5 epistemological states. |
 
 ---
 
@@ -117,8 +122,8 @@ openpassport verify ./passport-src
 
 Output:
 ```
-🔒 Verificando integridad criptográfica en: ./passport-src
-🎉 [100% PASS] Todos los archivos verificados con hashes SHA-256 e integridad LF determinista.
+🔒 Verifying cryptographic integrity at: ./passport-src
+🎉 [100% PASS] All files verified with SHA-256 hashes and deterministic LF integrity.
 ```
 
 ---
