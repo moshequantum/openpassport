@@ -191,42 +191,42 @@
   <!-- Eyebrow Pill -->
   <g transform="translate(80, 56)">
     <rect width="260" height="28" rx="14" fill="#ffffff" fill-opacity="0.65" stroke="rgba(255,255,255,0.9)" stroke-width="1" />
-    <text x="14" y="18" class="f-sans" font-size="10" font-weight="600" letter-spacing="2" fill="#4a4640">✦ PASAPORTE DE CONTEXTO</text>
-    <text x="218" y="18" class="f-mono" font-size="9.5" font-weight="500" fill="#a78bfa">v1.0.0</text>
+    <text x="14" y="18" class="f-sans" font-size="10" font-weight="600" letter-spacing="2" fill="#4a4640">✦ CONTEXT PASSPORT</text>
+    <text x="218" y="18" class="f-mono" font-size="9.5" font-weight="500" fill="#a78bfa">v1.3.0</text>
   </g>
 
   <!-- Main Headline in Authentic Instrument Serif -->
   <g transform="translate(80, 150)">
     <text class="f-serif" font-size="64" fill="#1e1d1a" letter-spacing="-1.5" line-height="1">
-      El pasaporte
+      Your brand's
     </text>
     <text y="68" class="f-serif" font-size="64" fill="#1e1d1a" letter-spacing="-1.5">
-      <tspan font-style="italic" fill="#a78bfa">de contexto</tspan> de tu marca.
+      <tspan font-style="italic" fill="#a78bfa">context</tspan> passport.
     </text>
   </g>
 
   <!-- Editorial Subhead -->
   <text x="82" y="270" class="f-sans" font-size="16" font-weight="400" fill="#4a4640" line-height="1.6">
-    Una sola página determinista y criptográfica que reúne tu marca,
+    A single deterministic, cryptographic source uniting your brand,
   </text>
   <text x="82" y="294" class="f-sans" font-size="16" font-weight="400" fill="#4a4640">
-    tu negocio y tu tecnología. Para agentes de IA y humanos.
+    your business, and your tech. Built for AI agents and humans.
   </text>
 
   <!-- Feature Pills / Badges -->
   <g transform="translate(80, 335)">
-    <!-- Pill 1: El Columpio -->
+    <!-- Pill 1: Visual Anchor -->
     <g transform="translate(0, 0)">
       <rect width="180" height="34" rx="17" fill="#ffffff" fill-opacity="0.7" stroke="rgba(255,255,255,0.85)" stroke-width="1" />
       <circle cx="18" cy="17" r="4.5" fill="#f7b299" />
-      <text x="30" y="22" class="f-sans" font-size="12" font-weight="500" fill="#1e1d1a">El columpio visual</text>
+      <text x="30" y="22" class="f-sans" font-size="12" font-weight="500" fill="#1e1d1a">Visual Anchor</text>
     </g>
 
-    <!-- Pill 2: Estándar C1 -->
+    <!-- Pill 2: SHA-256 Standard -->
     <g transform="translate(192, 0)">
       <rect width="168" height="34" rx="17" fill="#ffffff" fill-opacity="0.7" stroke="rgba(255,255,255,0.85)" stroke-width="1" />
       <circle cx="18" cy="17" r="4.5" fill="#d4c4fb" />
-      <text x="30" y="22" class="f-sans" font-size="12" font-weight="500" fill="#1e1d1a">Estándar C1 SHA-256</text>
+      <text x="30" y="22" class="f-sans" font-size="12" font-weight="500" fill="#1e1d1a">SHA-256 Standard</text>
     </g>
 
     <!-- Pill 3: Model Context Protocol -->
@@ -307,13 +307,13 @@
     <!-- ================= PASSPORT CARD METADATA ================= -->
     <g transform="translate(900, 318)" text-anchor="middle">
       <!-- Passport Number -->
-      <text y="0" class="f-sans" font-size="8.5" font-weight="500" letter-spacing="2.2" fill="#4a4640">PASAPORTE · Nº 001</text>
+      <text y="0" class="f-sans" font-size="8.5" font-weight="500" letter-spacing="2.2" fill="#4a4640">PASSPORT · NO. 001</text>
 
       <!-- Brand Title in Editorial Serif -->
       <text y="28" class="f-serif" font-size="28" fill="#1e1d1a" letter-spacing="-0.5">Multiversa</text>
 
       <!-- Subtitle -->
-      <text y="44" class="f-sans" font-size="9.5" font-weight="400" fill="#4a4640">Contexto compartido, siempre al día</text>
+      <text y="44" class="f-sans" font-size="9.5" font-weight="400" fill="#4a4640">Shared context, always up to date</text>
 
       <!-- Three Iconic Indicator Dots -->
       <circle cx="-16" cy="58" r="4" fill="#f7b299" opacity="0.9" />
@@ -325,7 +325,7 @@
     <g transform="translate(775, 396)">
       <rect width="250" height="48" rx="14" fill="#ffffff" fill-opacity="0.45" stroke="rgba(255,255,255,0.7)" stroke-width="0.9" />
       <text x="14" y="20" class="f-mono" font-size="7.5" fill="#1e1d1a" fill-opacity="0.65" letter-spacing="1.8">
-        P&lt;MVS&lt;&lt;CONTEXTO&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;
+        P&lt;MVS&lt;&lt;CONTEXT&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;
       </text>
       <text x="14" y="34" class="f-mono" font-size="7.5" fill="#1e1d1a" fill-opacity="0.65" letter-spacing="1.8">
         0001&lt;BRD&lt;BUS&lt;TCH&lt;&lt;2026&lt;&lt;&lt;&lt;&lt;&lt;
@@ -345,7 +345,7 @@
     <!-- Circular Seal Text -->
     <path id="sealPath" d="M 60,60 m -46,0 a 46,46 0 1,1 92,0 a 46,46 0 1,1 -92,0" fill="none" />
     <text font-family="'Plus Jakarta Sans', sans-serif" font-size="7.8" font-weight="500" letter-spacing="1.8" fill="#1e1d1a" fill-opacity="0.65">
-      <textPath href="#sealPath">BRANDING · BUSINESS · TECH · CONTEXTO · </textPath>
+      <textPath href="#sealPath">BRANDING · BUSINESS · TECH · CONTEXT · </textPath>
     </text>
   </g>
 
