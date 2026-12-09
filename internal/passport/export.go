@@ -70,6 +70,14 @@ func ExportProfile(dir, profileID, outFile string) error {
 	// Deterministic sorting by raw byte order
 	sort.Strings(sortedPaths)
 
+	if isPublicProfile {
+		for _, relPath := range sortedPaths {
+			if visibilityMap[relPath] != "public" {
+				return fmt.Errorf("security violation (fail-closed): public profile %q references non-public file %q", profileID, relPath)
+			}
+		}
+	}
+
 	out, err := os.Create(outFile)
 	if err != nil {
 		return fmt.Errorf("creating export archive: %w", err)

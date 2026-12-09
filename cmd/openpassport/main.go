@@ -402,6 +402,9 @@ func handleMCP(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: argumentos inesperados en mcp: %v\n", fs.Args())
 		os.Exit(2)
 	}
+	if posDir == "" && fs.NArg() == 1 {
+		posDir = fs.Arg(0)
+	}
 
 	if *remoteURL != "" {
 		if *readOnly {
