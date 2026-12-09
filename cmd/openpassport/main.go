@@ -372,6 +372,10 @@ func handleLogin(args []string) {
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "Error: argumentos inesperados en login: %v\n", fs.Args())
+		os.Exit(2)
+	}
 	if err := mcp.ValidateRemoteURL(*remoteURL); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", err.Error()))
 		os.Exit(2)
@@ -398,9 +402,12 @@ func handleMCP(args []string) {
 	if err := fs.Parse(flagArgs); err != nil {
 		os.Exit(2)
 	}
-	if fs.NArg() > 0 {
+	if fs.NArg() > 1 || (fs.NArg() == 1 && posDir != "") {
 		fmt.Fprintf(os.Stderr, "Error: argumentos inesperados en mcp: %v\n", fs.Args())
 		os.Exit(2)
+	}
+	if posDir == "" && fs.NArg() == 1 {
+		posDir = fs.Arg(0)
 	}
 
 	if *remoteURL != "" {
@@ -440,6 +447,10 @@ func handleMCP(args []string) {
 	dir := *passportDir
 	if dir == "" && posDir != "" {
 		dir = posDir
+	}
+	if *readOnly && dir != "" && *dbPath != "" {
+		fmt.Fprintln(os.Stderr, "Error: --read-only no puede usarse junto con --passport y --db (la sincronización de inicio modificaría la base de datos).")
+		os.Exit(2)
 	}
 	if dir == "" && *dbPath == "" {
 		dir = "."

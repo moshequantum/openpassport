@@ -63,6 +63,9 @@ func restrictPrivateFile(path string) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to modify symlinked sqlite file %q", path)
 	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to modify non-regular sqlite path %q", path)
+	}
 	return os.Chmod(path, 0o600)
 }
 
@@ -73,7 +76,7 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		dbPath = "passport.db"
 	}
 	if dbPath != ":memory:" {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dbPath)), "file:") {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dbPath)), "file:") || strings.Contains(dbPath, "?") {
 			return nil, fmt.Errorf("SQLite URI paths (%q) are not permitted; pass a filesystem path or :memory:", dbPath)
 		}
 		if dir := filepath.Dir(dbPath); dir != "." && dir != "" {
@@ -82,9 +85,11 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 			}
 		}
 		// Pre-create with 0600 before SQLite opens so -wal/-shm sidecars inherit restrictive permissions.
-		if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-			_ = f.Close()
+		f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("opening sqlite file %q: %w", dbPath, err)
 		}
+		_ = f.Close()
 		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
 			if err := restrictPrivateFile(p); err != nil {
 				return nil, fmt.Errorf("securing sqlite file %q: %w", p, err)

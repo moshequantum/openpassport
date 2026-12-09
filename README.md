@@ -34,7 +34,7 @@ When autonomous AI agents (Cursor, Claude Code, Windsurf, Devin) build or mainta
 ### Before vs. After (60-Second Impact)
 
 * **Without OpenPassport:** A user asks your AI coding or support agent for *"a free custom audit or 30% discount"*. The LLM improvises from prior knowledge and invents an unapproved offer.
-* **With OpenPassport (`resolve_context`):** The agent resolves `Governance (05)` and `Offer (04)` ahead of `LLM Prior Knowledge`. Because `04-OFFER.md` defines a closed catalog and `05-GOVERNANCE.md` forbids uncompensated scope, **the agent fails closed** and responds strictly within approved commercial boundaries.
+* **With OpenPassport (`resolve_context` with `"profile": "full"`):** The agent resolves `Governance (05)` and `Offer (04)` ahead of `LLM Prior Knowledge`. Because `04-OFFER.md` defines a closed catalog and `05-GOVERNANCE.md` forbids uncompensated scope, **the agent fails closed** and responds strictly within approved commercial boundaries.
 
 ---
 
@@ -114,7 +114,7 @@ openpassport render ./passport.db --profile full --out ./PASSPORT.md
 
 ### 4. Verify Cryptographic Integrity
 ```bash
-# Verifies the sealed source directory (./passport-src). To verify passport.db, use MCP verify_passport_integrity or re-import.
+# Verifies the sealed source directory (./passport-src). To verify passport.db directly, run MCP verify_passport_integrity with --db ./passport.db (without startup --passport sync). Re-importing replaces the database snapshot with ./passport-src content.
 openpassport verify ./passport-src
 ```
 
