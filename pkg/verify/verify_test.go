@@ -74,7 +74,7 @@ func TestVerify_GoldenTemplate(t *testing.T) {
 		t.Fatalf("expected golden template to verify cleanly, got: %v", err)
 	}
 
-	const expectedSelfHash = "b6d13a7447ba0abb914f54d338c92440acf5ab151615b5ef2260049c7b2fe5af"
+	const expectedSelfHash = "9df222b8e69d6de346f67214b379e54352d561ba0deda336a3c9292ab5d3aeb2"
 	if rep.ComputedSelfHash != expectedSelfHash {
 		t.Errorf("expected computed self hash %s, got %s", expectedSelfHash, rep.ComputedSelfHash)
 	}
@@ -124,7 +124,7 @@ func TestVerify_TamperedSelfHash(t *testing.T) {
 		t.Fatalf("reading manifest.json: %v", err)
 	}
 
-	corrupted := bytes.Replace(content, []byte("b6d13a7447ba0abb914f54d338c92440acf5ab151615b5ef2260049c7b2fe5af"), []byte("0000000000000000000000000000000000000000000000000000000000000001"), 1)
+	corrupted := bytes.Replace(content, []byte("9df222b8e69d6de346f67214b379e54352d561ba0deda336a3c9292ab5d3aeb2"), []byte("0000000000000000000000000000000000000000000000000000000000000001"), 1)
 	if err := os.WriteFile(manifestPath, corrupted, 0644); err != nil {
 		t.Fatalf("writing corrupted manifest: %v", err)
 	}

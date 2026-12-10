@@ -25,6 +25,18 @@ func VerifyPassport(dir string) (bool, []string, error) {
 		return false, []string{"Error parseando manifest.json: " + err.Error()}, err
 	}
 
+	alg := strings.ToLower(strings.TrimSpace(m.HashAlg))
+	legacyAlg := strings.ToLower(strings.TrimSpace(m.HashAlgorithm))
+	if alg != "" && legacyAlg != "" && alg != legacyAlg {
+		return false, []string{fmt.Sprintf("Conflicto de algoritmo en manifest.json: hashAlg=%q vs hashAlgorithm=%q", m.HashAlg, m.HashAlgorithm)}, nil
+	}
+	if alg == "" {
+		alg = legacyAlg
+	}
+	if alg != "" && alg != "sha256" {
+		return false, []string{fmt.Sprintf("Algoritmo de hash no soportado: %q (soportado: sha256)", alg)}, nil
+	}
+
 	var manifestEntry *PassportFileEntry
 	manifestCount := 0
 	for i := range m.Files {

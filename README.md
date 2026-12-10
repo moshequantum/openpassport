@@ -197,8 +197,6 @@ OpenPassport ships with a native **Go + SQLite** MCP server built directly into 
 
 You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
 
-You can also authenticate via OAuth 2.1 + PKCE (`openpassport login`) and bridge a local stdio client to a remote HTTPS MCP endpoint (such as MultiversaOS Cloud Runtime):
-
 ```bash
 openpassport login --remote https://mcp.multiversa.group/mcp
 ```
@@ -230,7 +228,7 @@ openpassport login --remote https://mcp.multiversa.group/mcp
 ## 🧩 Architecture & Verification
 
 * **Pure-Go Engine (`cmd/openpassport`, `internal/passport`, `internal/store`, `internal/mcp`, `pkg/verify`):** Single-binary CLI, pure-Go SQLite + FTS5 store (`modernc.org/sqlite`, zero CGO, zero Node.js), and native JSON-RPC 2.0 MCP server + OAuth 2.1 / HTTPS remote bridge.
-* **Golden Cryptographic Vectors ([`testdata/vectors/`](testdata/vectors/manifest.json)):** Canonical SHA-256 and LF normalization test suite for verifying any external client or verifier implementation.
+* **Golden Cryptographic Vectors ([`testdata/vectors/`](testdata/vectors/manifest.json)):** Canonical SHA-256 (`hashAlg: "sha256"`) and LF normalization test suite for verifying any external client or verifier implementation.
 
 ---
 
@@ -238,7 +236,9 @@ openpassport login --remote https://mcp.multiversa.group/mcp
 
 OpenPassport treats context security as a critical boundary:
 * Path traversal attempts (`..`, absolute paths) are rejected at the parser level via canonical `SafeJoin`.
-* MCP resolution operates in **fail-closed** mode: missing profiles or invalid manifests halt immediately without exposing private context.
+* MCP resolution operates in **fail-closed** mode: missing profiles, invalid manifests, or unsupported `hashAlg` values halt immediately without exposing private context, while `05-GOVERNANCE.md` is preserved ahead of `04-OFFER.md` on `resolve_context`.
+* **Integrity vs. Authenticity:** `manifestSelfHash` + `hashAlg` (`sha256`) provide deterministic tamper-evidence; publisher authenticity / post-quantum signatures (e.g., ML-DSA / SLH-DSA) are reserved for a future signing phase (v2.0+) when verifiable originator signatures are required.
+* **Secret & PII Isolation:** Never store API keys, OAuth tokens, or raw customer PII inside prompts or public passport layers (`./passport-src` or `passport.db`); store runtime credentials separately with `0600`/DACL-restricted storage.
 * For vulnerability reporting, see [SECURITY.md](SECURITY.md).
 
 ---

@@ -233,3 +233,61 @@ func TestDiscoverOAuthMetadataLoopbackRejection(t *testing.T) {
 		t.Fatalf("unexpected TokenEndpoint: %q", meta.TokenEndpoint)
 	}
 }
+
+func TestResolveContextPrecedenceAndFailClosed(t *testing.T) {
+	st, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	tpl, err := filepath.Abs(filepath.Join("..", "..", "templates", "open-passport-template"))
+	if err != nil {
+		t.Fatalf("resolving template dir: %v", err)
+	}
+	if err := st.SyncFromDir(tpl); err != nil {
+		t.Fatalf("SyncFromDir failed: %v", err)
+	}
+
+	srv := NewServer(st)
+
+	// 1. Unknown profile must fail closed
+	badProfile := srv.HandleRequest(jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("10"),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"resolve_context","arguments":{"profile":"non-existent"}}`),
+	})
+	if res, ok := badProfile.Result.(*CallToolResult); !ok || !res.IsError {
+		t.Fatalf("expected unknown profile to fail closed, got: %+v", badProfile)
+	}
+
+	// 2. Invalid layer_keys must fail closed
+	badKeys := srv.HandleRequest(jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("11"),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"resolve_context","arguments":{"profile":"full","layer_keys":["does-not-exist"]}}`),
+	})
+	if res, ok := badKeys.Result.(*CallToolResult); !ok || !res.IsError {
+		t.Fatalf("expected invalid layer_keys to fail closed, got: %+v", badKeys)
+	}
+
+	// 3. Query matching offer must still preserve 05-GOVERNANCE.md ahead of 04-OFFER.md in full profile
+	okResp := srv.HandleRequest(jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("12"),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"resolve_context","arguments":{"profile":"full","query":"04-OFFER"}}`),
+	})
+	res, ok := okResp.Result.(*CallToolResult)
+	if !ok || res.IsError || len(res.Content) == 0 {
+		t.Fatalf("expected valid resolve_context response, got: %+v", okResp)
+	}
+	text := res.Content[0].Text
+	govIdx := strings.Index(text, "05-GOVERNANCE.md")
+	offerIdx := strings.Index(text, "04-OFFER.md")
+	if govIdx == -1 || offerIdx == -1 || govIdx > offerIdx {
+		t.Fatalf("expected 05-GOVERNANCE.md before 04-OFFER.md, govIdx=%d offerIdx=%d", govIdx, offerIdx)
+	}
+}

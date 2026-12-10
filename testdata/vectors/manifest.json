@@ -1,4 +1,5 @@
 {
+  "hashAlg": "sha256",
   "vectors": [
     {
       "id": "V1_PURE_LF",
