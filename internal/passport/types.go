@@ -47,6 +47,7 @@ type PassportManifest struct {
 	ImplicitMemory            bool                   `json:"implicitMemory"`
 	AuthorityGrantedByPackage bool                   `json:"authorityGrantedByPackage"`
 	HashAlgorithm             string                 `json:"hashAlgorithm"`
+	HashAlg                   string                 `json:"hashAlg,omitempty"`
 	HashEncoding              string                 `json:"hashEncoding"`
 	HashByteContract          string                 `json:"hashByteContract"`
 	ManifestSelfHash          ManifestSelfHashConfig `json:"manifestSelfHash"`

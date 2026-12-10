@@ -305,7 +305,7 @@ func TestH8_StrictManifestSelfHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading template manifest: %v", err)
 	}
-	const wantTplHash = "b6d13a7447ba0abb914f54d338c92440acf5ab151615b5ef2260049c7b2fe5af"
+	const wantTplHash = "9df222b8e69d6de346f67214b379e54352d561ba0deda336a3c9292ab5d3aeb2"
 	if got := ComputeManifestSelfHashFromBytes(tplBytes, strings.ToUpper(wantTplHash), DefaultPlaceholder); got != wantTplHash {
 		t.Fatalf("template self-hash (uppercase input) = %s, want %s", got, wantTplHash)
 	}
@@ -611,5 +611,32 @@ func TestCheckUpdateAndVerifySHA256Sums(t *testing.T) {
 
 	if _, err := VerifyBinaryAgainstSHA256Sums([]byte("tampered"), "openpassport-linux-amd64", sums); err == nil {
 		t.Fatal("expected tampered binary to fail SHA256SUMS verification")
+	}
+}
+
+func TestVerifyPassportCryptoAgility(t *testing.T) {
+	dir := t.TempDir()
+	badManifest := `{"schemaVersion":1,"hashAlgorithm":"sha256","hashAlg":"sha512","files":[{"path":"manifest.json","sha256":"` + strings.Repeat("0", 64) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(badManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok, errs, err := VerifyPassport(dir)
+	if err != nil {
+		t.Fatalf("unexpected io err: %v", err)
+	}
+	if ok || len(errs) == 0 {
+		t.Fatalf("expected conflicting hashAlg/hashAlgorithm to fail closed")
+	}
+
+	unsupported := `{"schemaVersion":1,"hashAlg":"md5","files":[{"path":"manifest.json","sha256":"` + strings.Repeat("0", 64) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(unsupported), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok, errs, err = VerifyPassport(dir)
+	if err != nil {
+		t.Fatalf("unexpected io err: %v", err)
+	}
+	if ok || len(errs) == 0 {
+		t.Fatalf("expected unsupported hashAlg to fail closed")
 	}
 }

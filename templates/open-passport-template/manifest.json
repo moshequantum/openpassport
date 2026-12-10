@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "kind": "PASSPORT-CONTEXT",
-  "name": "OpenPassport Canonical Template",
+  "name": "Pasaporte de Contexto",
   "packageVersion": "1.0.0",
-  "originator": "Tu Marca o Entidad",
+  "originator": "Originador",
   "technicalAuthority": "Founding AI Product Engineer & Design Engineer · Technical Product Strategist",
   "language": "es",
   "asOf": "2026-09-29",
@@ -36,7 +36,7 @@
       "path": "manifest.json",
       "layer": "manifest",
       "mediaType": "application/json",
-      "sha256": "b6d13a7447ba0abb914f54d338c92440acf5ab151615b5ef2260049c7b2fe5af",
+      "sha256": "9df222b8e69d6de346f67214b379e54352d561ba0deda336a3c9292ab5d3aeb2",
       "visibility": "public"
     },
     {
@@ -85,7 +85,7 @@
       "path": "06-CURRENT-STATE.md",
       "layer": "state",
       "mediaType": "text/markdown",
-      "sha256": "277e0559e71f3e830cd7342b5ebba4ee8f05d87164a6ba9218c6c43e7cdc0e94",
+      "sha256": "54f9675cdc25d813e8a4de9a5ca3b5a50ad575aed12951d4ac7c5d78b81c0381",
       "visibility": "public"
     },
     {

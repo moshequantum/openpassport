@@ -691,14 +691,22 @@ func (s *Server) resolveContext(args map[string]any) *CallToolResult {
 				wantedFiles[fn] = true
 			}
 		}
+		if len(wantedFiles) == 0 {
+			return textError("Error de seguridad (Fail-Closed): ninguna de las claves en layer_keys es válida.")
+		}
 		for p := range allowedFiles {
 			if !wantedFiles[p] {
 				delete(allowedFiles, p)
 			}
 		}
+		if len(allowedFiles) == 0 {
+			return textError(fmt.Sprintf("Error de seguridad (Fail-Closed): las capas solicitadas no están habilitadas en el perfil '%s'.", profileID))
+		}
 	}
 
-	// Optional query/intent filter via store.Search (still bounded by profile + visibility)
+	// Optional query/intent filter via store.Search (still bounded by profile + visibility).
+	// Governance (05) and MASTER-PROMPT are always preserved when allowed by the profile so
+	// safety/escalation gates are never bypassed by keyword mismatch.
 	query := strings.TrimSpace(firstNonEmpty(stringArg(args, "query"), stringArg(args, "intent")))
 	if query != "" {
 		matches, sErr := s.store.Search(query, "", 16)
@@ -708,7 +716,7 @@ func (s *Server) resolveContext(args map[string]any) *CallToolResult {
 				matchedPaths[m.Path] = true
 			}
 			for p := range allowedFiles {
-				if p != "MASTER-PROMPT.md" && !matchedPaths[p] {
+				if p != "MASTER-PROMPT.md" && p != "05-GOVERNANCE.md" && !matchedPaths[p] {
 					delete(allowedFiles, p)
 				}
 			}
@@ -729,6 +737,9 @@ func (s *Server) resolveContext(args map[string]any) *CallToolResult {
 	var sb strings.Builder
 	sb.WriteString("# CONTEXTO RESUELTO BAJO JERARQUÍA DE PRECEDENCIA (OPENPASSPORT v1.0)\n\n")
 	sb.WriteString(fmt.Sprintf("> Perfil Activo: %s\n", profileID))
+	if strings.TrimSpace(manifest.AsOf) != "" {
+		sb.WriteString(fmt.Sprintf("> Fecha de corte (asOf): %s\n", manifest.AsOf))
+	}
 	sb.WriteString("> Fórmula de Precedencia: Titular > Gobernanza (05) > Identidad/Doctrina (01,02) > Oferta (04) > Voz (03) > Evidencia (07) > Estado (06)\n\n---\n\n")
 
 	for _, layerPath := range precedenceOrder {
