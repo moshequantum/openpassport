@@ -168,6 +168,15 @@ func TestListAndCallAllTools(t *testing.T) {
 	if len(listPayload.Tools) != len(expectedTools) {
 		t.Fatalf("got %d tools, want %d", len(listPayload.Tools), len(expectedTools))
 	}
+	for _, tool := range listPayload.Tools {
+		if tool.Annotations == nil {
+			t.Fatalf("tool %s missing MCP annotations", tool.Name)
+		}
+		wantReadOnly := tool.Name != "update_passport_layer"
+		if tool.Annotations.ReadOnlyHint != wantReadOnly || tool.Annotations.DestructiveHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint {
+			t.Fatalf("unexpected annotations for %s: %+v", tool.Name, tool.Annotations)
+		}
+	}
 
 	// 1. get_passport_manifest
 	mRes := decodeToolResult(t, sendRPC(t, srv, 2, "tools/call", map[string]any{

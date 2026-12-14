@@ -239,14 +239,14 @@ openpassport login --remote https://mcp.multiversa.group/mcp
 
 ### Exposed Capabilities:
 * **Resources (10):** `passport://identity`, `passport://doctrine`, `passport://voice`, `passport://offer`, `passport://governance`, `passport://current-state`, `passport://state`, `passport://evidence`, `passport://manifest`, `passport://master-prompt`.
-* **Tools (8):**
-  * `get_passport_manifest` — Retrieves the cryptographic manifest and metadata.
-  * `get_passport_layer` / `get_layer_content` — Reads a canonical layer by key (`layer` or `layer_key`).
-  * `check_claim_evidence` — Queries FTS5-indexed layers and `07-EVIDENCE.md` for claim verification.
-  * `resolve_context` — **Fail-Closed** context resolution enforcing the mathematical precedence hierarchy, profile visibility, and optional `query`/`layer_keys` filtering.
-  * `verify_passport_integrity` — Audits SHA-256 checksums, `manifestSelfHash`, and LF line endings.
-  * `update_passport_layer` — Atomically updates a layer in SQLite, stores a revision, re-indexes FTS5, and re-seals `manifestSelfHash`.
-  * `render_unified_passport` — Compiles the passport from SQLite into a single master Markdown document.
+* **Tools (8) — with MCP Tool Annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) for ChatGPT Apps & Google Connected Apps:**
+  * `get_passport_manifest` — Retrieves the cryptographic manifest and metadata (`readOnlyHint: true`).
+  * `get_passport_layer` / `get_layer_content` — Reads a canonical layer by key (`layer` or `layer_key`) (`readOnlyHint: true`).
+  * `check_claim_evidence` — Queries FTS5-indexed layers and `07-EVIDENCE.md` for claim verification (`readOnlyHint: true`).
+  * `resolve_context` — **Fail-Closed** context resolution enforcing the mathematical precedence hierarchy, profile visibility, and optional `query`/`layer_keys` filtering (`readOnlyHint: true`).
+  * `verify_passport_integrity` — Audits SHA-256 checksums, `manifestSelfHash`, and LF line endings (`readOnlyHint: true`).
+  * `update_passport_layer` — Atomically updates a layer in SQLite, stores a revision, re-indexes FTS5, and re-seals `manifestSelfHash` (`readOnlyHint: false`, `idempotentHint: true`).
+  * `render_unified_passport` — Compiles the passport from SQLite into a single master Markdown document (`readOnlyHint: true`).
 
 ---
 
