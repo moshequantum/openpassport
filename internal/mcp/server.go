@@ -13,7 +13,7 @@ import (
 
 const (
 	ServerName    = "multiversa/mcp-passport"
-	ServerVersion = "1.3.0"
+	ServerVersion = "1.4.0"
 	ProtocolVer   = "2024-11-05"
 )
 

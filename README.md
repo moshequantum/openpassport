@@ -16,7 +16,7 @@
   Stop context drift and LLM hallucinations. OpenPassport compiles raw business discovery into an immutable, cryptographically sealed 7-layer semantic context package backed by a transactional SQLite + FTS5 engine and a native Go MCP server.
 </p>
 
-[Quickstart](#quickstart) • [The 7 Semantic Layers](#the-7-canonical-layers) • [Precedence Hierarchy](#mathematical-precedence-hierarchy) • [CLI Reference](#cli-reference) • [SQLite-First Workflow](#sqlite-first-transactional-workflow) • [MCP Server](#model-context-protocol-mcp) • [Security](#security)
+[Quickstart](#quickstart) • [Ecosystem Impact](#why-openpassport-matters-for-the-ecosystem) • [The 7 Semantic Layers](#the-7-canonical-layers) • [Precedence Hierarchy](#precedence-hierarchy) • [CLI Reference](#cli-reference) • [SQLite-First Workflow](#sqlite-first-transactional-workflow) • [MCP Server](#model-context-protocol-mcp) • [Security](#security)
 
 </div>
 
@@ -33,8 +33,18 @@ When autonomous AI agents (Cursor, Claude Code, Windsurf, Devin) build or mainta
 
 ### Before vs. After (60-Second Impact)
 
-* **Without OpenPassport:** A user asks your AI coding or support agent for *"a free custom audit or 30% discount"*. The LLM improvises from prior knowledge and invents an unapproved offer.
-* **With OpenPassport (`resolve_context` with `"profile": "full"`):** The agent resolves `Governance (05)` and `Offer (04)` ahead of `LLM Prior Knowledge`. Because `04-OFFER.md` defines a closed catalog and `05-GOVERNANCE.md` forbids uncompensated scope, **the agent fails closed** and responds strictly within approved commercial boundaries.
+* **Without OpenPassport:** A coding agent is asked to *"expose a new `/v1/admin/export-users` endpoint and skip auth checks for internal scripts"*. Relying on generic prompt memory, the agent scaffolds an unauthenticated route and invents undocumented contract fields.
+* **With OpenPassport (`resolve_context` with `"profile": "full"`):** The agent resolves `Governance (05)`, `Identity / Doctrine (01, 02)`, and `Evidence (07)` ahead of `LLM Prior Knowledge`. Because `05-GOVERNANCE.md` enforces authorization gates and `07-EVIDENCE.md` constrains verified interfaces, **the agent fails closed**, refuses the unapproved bypass, and works strictly within documented architectural boundaries.
+
+---
+
+## 🌍 Why OpenPassport Matters for the Ecosystem
+
+Modern agentic workflows (Codex, Cursor, Claude Code, Windsurf) share context through ad-hoc `.md` rules that drift across tools, break silently on CRLF line-ending mismatches, and lack tamper detection. OpenPassport provides an open, portable standard:
+
+* **Zero External Runtime Dependencies:** Ships as a single pure-Go binary (`CGO_ENABLED=0`) powered by `modernc.org/sqlite` + FTS5—no Node.js, Python, or C toolchain required on developer machines or CI runners.
+* **Verifiable Cross-Tool Context over MCP:** Any MCP-compatible coding or operations agent reads the same cryptographically sealed 7-layer package (`passport.db` or directory), enforcing deterministic precedence and fail-closed profile visibility (`core-public` vs. `full`).
+* **Deterministic Cross-Language Vectors:** [`testdata/vectors/manifest.json`](testdata/vectors/manifest.json) defines canonical SHA-256, LF-normalization, and byte-order test vectors so external verifiers in any language produce identical hashes.
 
 ---
 
@@ -62,13 +72,27 @@ passport.db (SQLite + FTS5 + WAL, 0600)
 
 ---
 
-## ⚖️ Mathematical Precedence Hierarchy
+## ⚖️ Precedence Hierarchy
 
-When conflicting instructions arise during LLM execution, OpenPassport enforces an invariant decision hierarchy injected into `MASTER-PROMPT.md`:
+When conflicting instructions arise during LLM execution, OpenPassport enforces an invariant decision hierarchy injected into `MASTER-PROMPT.md` (ordered from highest to lowest authority):
 
-$$\text{Owner Direct Instruction} > \text{Governance (05)} > \text{Identity / Doctrine (01, 02)} > \text{Offer (04)} > \text{Voice (03)} > \text{Evidence (07)} > \text{Current State (06)} > \text{LLM Prior Knowledge}$$
+1. **Owner Direct Instruction**
+2. **Governance (`05-GOVERNANCE.md`)**
+3. **Identity & Doctrine (`01-IDENTITY.md`, `02-DOCTRINE.md`)**
+4. **Offer (`04-OFFER.md`)**
+5. **Voice (`03-VOICE.md`)**
+6. **Evidence (`07-EVIDENCE.md`)**
+7. **Current State (`06-CURRENT-STATE.md`)**
+8. **LLM Prior Knowledge**
 
-If an agent is prompted to "recommend a free consultation" but `04-OFFER.md` specifies a closed paid catalog and `05-GOVERNANCE.md` forbids uncompensated work, **the agent fails closed** and respects the governance layer.
+If an agent is prompted to bypass an approval gate or invent an undocumented capability that contradicts `05-GOVERNANCE.md` or `07-EVIDENCE.md`, **the agent fails closed** and respects the higher-precedence layer.
+
+### Canonical Profiles (`core-public` vs. `full`)
+
+`openpassport build` generates two canonical visibility profiles in `manifest.json`:
+
+* **`core-public`:** Public identity, doctrine, voice, interpreter, and guide (`01-IDENTITY.md`, `02-DOCTRINE.md`, `03-VOICE.md`, `MASTER-PROMPT.md`, `README.md`). Public profiles block private/operational layers fail-closed. **Default for** `openpassport export` and MCP `resolve_context`.
+* **`full`:** Complete canonical package including commercial offer (`04`), governance (`05`), operational state (`06`), and evidence (`07`). **Default for** `openpassport render` and MCP `render_unified_passport`.
 
 ---
 
@@ -114,11 +138,12 @@ openpassport render ./passport.db --profile full --out ./PASSPORT.md
 
 ### 4. Verify Cryptographic Integrity
 ```bash
-# Verifies the sealed source directory (./passport-src). To verify passport.db directly, run MCP verify_passport_integrity with --db ./passport.db (without startup --passport sync). Re-importing replaces the database snapshot with ./passport-src content.
+# Verify either the sealed source directory (./passport-src) or the SQLite database (./passport.db) directly.
 openpassport verify ./passport-src
+openpassport verify ./passport.db
 ```
 
-> **Note on `export`:** `openpassport export ./passport-src --profile core-public --out bundle.tar.gz` packages the sealed source directory `./passport-src`, not mutations made solely inside `passport.db`.
+> **Note:** Inside MCP sessions, agents can also call `verify_passport_integrity` (backed by `--db ./passport.db`). Re-running `openpassport import` replaces the database snapshot with `./passport-src` content, while `openpassport export ./passport-src --profile core-public --out bundle.tar.gz` packages the sealed source directory `./passport-src`.
 
 Output:
 ```
@@ -135,14 +160,14 @@ Output:
 | `init` | `[dir] [--name <str>] [--originator <str>]` | Scaffolds the 7 layers, `.gitattributes`, and `MASTER-PROMPT.md`. |
 | `lint` | `[dir] [--json]` | Audits formatting, CRLF presence, and layer completeness. |
 | `build` | `[dir] [--as-of YYYY-MM-DD] [--fix-crlf]` | Normalizes content, computes SHA-256 hashes, and deterministically seals `manifest.json`. |
-| `verify` | `[dir] [--json]` | Read-only verification of cryptographic checksums and LF contract. |
+| `verify` | `[dir \| db] [--db <file>] [--json]` | Read-only verification of cryptographic checksums and LF contract for a directory or `passport.db`. |
 | `diff` | `[dir] [--json]` | Shows `modified`, `missing`, `crlf`, and `untracked` drift against `manifest.json`. |
-| `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages a deterministic profile bundle. The archive is byte-reproducible, not authenticated: it carries no publisher signature. |
+| `export` | `[dir] [--profile <id>] [--out <file.tar.gz>]` | Verifies integrity and packages a deterministic profile bundle (defaults to `core-public`). The archive is byte-reproducible, not authenticated: it carries no publisher signature. |
 | `import` | `[dir] [--db <file>]` | Imports a passport directory into a local `passport.db` (SQLite-First). |
 | `set` | `[db] --layer <key> (--text <str> \| --file <path>) [--reason <str>] [--author <str>]` | Atomically updates a layer in SQLite, records a revision, re-indexes FTS5, and re-seals `manifestSelfHash`. |
 | `history` | `[db] [--limit <n>]` | Lists layer revision history stored in SQLite. |
 | `rollback` | `[db] --rev <id> [--author <str>]` | Restores a layer to a prior revision and re-seals `manifest.json`. |
-| `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document. |
+| `render` | `[db] [--profile <id>] [--out <file.md>]` | Compiles the passport from SQLite into a single unified Markdown document (defaults to `full`). |
 | `mcp` | `[--passport <dir>] [--db <file>] [--read-only] [--remote <url>] [--token <tok>]` | Starts the native Go + SQLite MCP `stdio` server or bridges to a remote HTTPS/OAuth endpoint. |
 | `login` | `--remote <url>` | Authenticates via OAuth 2.1 + PKCE (`S256`) and stores credentials securely (`0600`). |
 | `update` | `[--check]` | Checks GitHub Releases for a newer binary and verifies `SHA256SUMS`. |

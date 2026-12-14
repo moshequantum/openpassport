@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-10
+
+### Added
+- **Crypto-Agility (`hashAlg`):** Added explicit `hashAlg` field support in `PassportManifest` and `testdata/vectors/manifest.json` (`sha256`), with fail-closed validation in `VerifyPassport` rejecting conflicting or unsupported hash algorithms.
+- **Documentation & Templates:** Translated `openpassport-banner.svg` to English, clarified Integrity (`hashAlg` + `manifestSelfHash`) vs. Authenticity / post-quantum signatures (`ML-DSA / SLH-DSA`, deferred to `v2.0+`), and updated `templates/open-passport-template/06-CURRENT-STATE.md` with `asOf` operational fields.
+
+### Changed
+- **Fail-Closed `resolve_context`:** Always preserves `05-GOVERNANCE.md` ahead of `04-OFFER.md` during `query` filtering when permitted by the active profile, rejects invalid `layer_keys`, and exposes `asOf` cutoff metadata.
+- **OAuth 2.1, CLI & SQLite Hardening:** Exact `issuer` validation, `S256` PKCE requirement in discovery metadata, `WWW-Authenticate` `resource_metadata` probing, Windows DACL-restricted credential temp files, non-blocking credential locks, URI `?` query rejection, and `--read-only` startup guards.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

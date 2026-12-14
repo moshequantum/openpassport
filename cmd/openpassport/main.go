@@ -94,7 +94,7 @@ Comandos disponibles:
   init [dir]       Inicializa las 7 capas, .gitattributes y MASTER-PROMPT.md
   lint [dir]       Audita el directorio (CRLF, capas ausentes, consistencia)
   build [dir]      Compila, calcula SHA-256, sella manifestSelfHash y emite receipt
-  verify [dir]     Verificación criptográfica read-only de integridad
+  verify [dir|db]  Verificación criptográfica read-only de integridad (directorio o SQLite)
   diff [dir]       Muestra diferencias entre el directorio y manifest.json
   export [dir]     Empaqueta un perfil de seguridad (.tar.gz) determinista
   mcp [opciones]   Inicia el servidor MCP sobre stdio (SQLite, directorio o bridge --remote)
@@ -235,14 +235,41 @@ func handlePassport(args []string) {
 	case "verify":
 		fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 		jsonOut := fs.Bool("json", false, "Salida en formato JSON estructurado")
+		dbFlag := fs.String("db", "", "Ruta a la base de datos SQLite local (ej. passport.db)")
 		if err := fs.Parse(subArgs); err != nil {
 			os.Exit(2)
 		}
 
-		if !*jsonOut {
-			fmt.Println(formatMsg("🔒", fmt.Sprintf("Verificando integridad criptográfica en: %s", absDir)))
+		dbPath := strings.TrimSpace(*dbFlag)
+		if dbPath == "" && targetDir != "." {
+			if fi, statErr := os.Stat(absDir); (statErr == nil && !fi.IsDir()) || strings.HasSuffix(strings.ToLower(targetDir), ".db") {
+				dbPath = absDir
+			}
 		}
-		ok, errs, err := passport.VerifyPassport(absDir)
+
+		var ok bool
+		var errs []string
+		var err error
+		targetLabel := absDir
+
+		if dbPath != "" {
+			absDB, absErr := filepath.Abs(dbPath)
+			if absErr != nil {
+				fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", fmt.Sprintf("Error resolviendo ruta: %v", absErr)))
+				os.Exit(2)
+			}
+			targetLabel = absDB
+			if !*jsonOut {
+				fmt.Println(formatMsg("🔒", fmt.Sprintf("Verificando integridad criptográfica SQLite en: %s", absDB)))
+			}
+			ok, errs, err = verifySQLiteFile(absDB)
+		} else {
+			if !*jsonOut {
+				fmt.Println(formatMsg("🔒", fmt.Sprintf("Verificando integridad criptográfica en: %s", absDir)))
+			}
+			ok, errs, err = passport.VerifyPassport(absDir)
+		}
+
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", formatMsg("❌", fmt.Sprintf("Error: %v", err)))
 			os.Exit(1)
@@ -252,7 +279,7 @@ func handlePassport(args []string) {
 			res := map[string]interface{}{
 				"valid":  ok,
 				"errors": errs,
-				"dir":    absDir,
+				"dir":    targetLabel,
 			}
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -322,6 +349,27 @@ func handlePassport(args []string) {
 
 func isFlag(s string) bool {
 	return len(s) > 0 && s[0] == '-'
+}
+
+func verifySQLiteFile(dbPath string) (bool, []string, error) {
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		return false, []string{fmt.Sprintf("Base de datos no encontrada: %s", dbPath)}, err
+	}
+	if fi.IsDir() {
+		return false, []string{fmt.Sprintf("La ruta %s es un directorio, no un archivo SQLite", dbPath)}, fmt.Errorf("expected SQLite file, got directory: %s", dbPath)
+	}
+	st, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		return false, []string{fmt.Sprintf("Error abriendo SQLite (%s): %v", dbPath, err)}, err
+	}
+	defer func() { _ = st.Close() }()
+
+	rep, err := st.VerifyIntegrity()
+	if err != nil {
+		return false, nil, err
+	}
+	return rep.Valid, rep.Errors, nil
 }
 
 func handleUpdate(args []string) {

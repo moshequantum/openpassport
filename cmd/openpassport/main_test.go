@@ -211,6 +211,23 @@ func TestCLI(t *testing.T) {
 			t.Fatalf("expected 01-IDENTITY.md in rendered core-public output")
 		}
 
+		code, out, errOut = runCLI(t, binPath, "verify", dbPath, "--no-emoji")
+		if code != 0 {
+			t.Fatalf("verify sqlite pass exit code = %d, want 0 (out=%s, err=%s)", code, out, errOut)
+		}
+		if !strings.Contains(out, "[100% PASS]") {
+			t.Fatalf("expected PASS message verifying sqlite db, got: %q", out)
+		}
+
+		missingDB := filepath.Join(t.TempDir(), "missing.db")
+		code, _, _ = runCLI(t, binPath, "verify", missingDB)
+		if code != 1 {
+			t.Fatalf("verify missing sqlite db exit code = %d, want 1", code)
+		}
+		if _, statErr := os.Stat(missingDB); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("verify should not create missing sqlite db file %s", missingDB)
+		}
+
 		code, out, errOut = runCLI(t, binPath, "rollback", dbPath, "--rev", "1")
 		if code != 0 {
 			t.Fatalf("rollback failed (code=%d): out=%s err=%s", code, out, errOut)
