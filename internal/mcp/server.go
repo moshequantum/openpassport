@@ -13,7 +13,7 @@ import (
 
 const (
 	ServerName    = "multiversa/mcp-passport"
-	ServerVersion = "1.4.0"
+	ServerVersion = "1.4.2"
 	ProtocolVer   = "2024-11-05"
 )
 
@@ -58,11 +58,34 @@ type ResourceContent struct {
 	Text     string `json:"text"`
 }
 
-type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+type ToolAnnotations struct {
+	ReadOnlyHint    bool `json:"readOnlyHint"`
+	DestructiveHint bool `json:"destructiveHint"`
+	IdempotentHint  bool `json:"idempotentHint"`
+	OpenWorldHint   bool `json:"openWorldHint"`
 }
+
+type Tool struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	InputSchema map[string]any   `json:"inputSchema"`
+	Annotations *ToolAnnotations `json:"annotations,omitempty"`
+}
+
+var (
+	readOnlyToolAnnotations = &ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: false,
+		IdempotentHint:  true,
+		OpenWorldHint:   false,
+	}
+	mutationToolAnnotations = &ToolAnnotations{
+		ReadOnlyHint:    false,
+		DestructiveHint: false,
+		IdempotentHint:  true,
+		OpenWorldHint:   false,
+	}
+)
 
 type TextContent struct {
 	Type string `json:"type"`
@@ -196,6 +219,7 @@ var canonicalTools = []Tool{
 			"type":       "object",
 			"properties": map[string]any{},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "get_passport_layer",
@@ -213,6 +237,7 @@ var canonicalTools = []Tool{
 				},
 			},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "get_layer_content",
@@ -230,6 +255,7 @@ var canonicalTools = []Tool{
 				},
 			},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "check_claim_evidence",
@@ -248,6 +274,7 @@ var canonicalTools = []Tool{
 			},
 			"required": []string{"claim"},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "resolve_context",
@@ -275,6 +302,7 @@ var canonicalTools = []Tool{
 				},
 			},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "verify_passport_integrity",
@@ -283,6 +311,7 @@ var canonicalTools = []Tool{
 			"type":       "object",
 			"properties": map[string]any{},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 	{
 		Name:        "update_passport_layer",
@@ -309,6 +338,7 @@ var canonicalTools = []Tool{
 			},
 			"required": []string{"content"},
 		},
+		Annotations: mutationToolAnnotations,
 	},
 	{
 		Name:        "render_unified_passport",
@@ -323,6 +353,7 @@ var canonicalTools = []Tool{
 				},
 			},
 		},
+		Annotations: readOnlyToolAnnotations,
 	},
 }
 

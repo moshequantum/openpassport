@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-14
+
+### Added
+- **MCP Tool Annotations (`internal/mcp`):** Added `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all 8 canonical MCP tools (`readOnlyHint: true` on the 7 read/verification tools; `readOnlyHint: false, idempotentHint: true` on `update_passport_layer`) to align `openpassport` `v1.4.2` with `multiversa-core`, ChatGPT Apps, and Google Connected Apps.
+- **Documentation & Version Alignment:** Updated `ServerVersion` to `1.4.2` and documented MCP tool annotations in `README.md`.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added
